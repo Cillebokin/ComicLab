@@ -3,7 +3,9 @@ package com.example.comiclab.ui.privacy
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.os.SystemClock
 import android.util.AttributeSet
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.content.ContextCompat
@@ -26,6 +28,26 @@ internal class PatternLockView @JvmOverloads constructor(
     private var lastX = 0f
     private var lastY = 0f
     private val reset = Runnable { clearPattern() }
+    private var pendingHapticTicks = 0
+    private var nextHapticUptime = 0L
+    private var completeAfterHaptics = false
+    private val playHapticTick = object : Runnable {
+        override fun run() {
+            if (!isShown || windowVisibility != VISIBLE) {
+                pendingHapticTicks = 0
+                if (completeAfterHaptics) clearPattern()
+                return
+            }
+            pendingHapticTicks--
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            nextHapticUptime = SystemClock.uptimeMillis() + HAPTIC_INTERVAL_MS
+            if (pendingHapticTicks > 0) {
+                postDelayed(this, HAPTIC_INTERVAL_MS)
+            } else if (completeAfterHaptics) {
+                completePattern()
+            }
+        }
+    }
     var onPatternComplete: (List<Int>) -> Unit = {}
     var onPatternTooShort: () -> Unit = {}
 
@@ -61,6 +83,7 @@ internal class PatternLockView @JvmOverloads constructor(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isEnabled || spacing <= 0f) return false
+        if (completeAfterHaptics && event.actionMasked != MotionEvent.ACTION_CANCEL) return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 clearPattern()
@@ -82,8 +105,8 @@ internal class PatternLockView @JvmOverloads constructor(
                 parent?.requestDisallowInterceptTouchEvent(false)
                 invalidate()
                 if (selected.size >= 4) {
-                    performClick()
-                    onPatternComplete(selected.toList())
+                    // Completion can replace the dialog, so let its remaining ticks play first.
+                    if (pendingHapticTicks > 0) completeAfterHaptics = true else completePattern()
                 } else {
                     showErrorState()
                     onPatternTooShort()
@@ -113,10 +136,26 @@ internal class PatternLockView @JvmOverloads constructor(
             val ry = oy - time * dy
             if (rx * rx + ry * ry <= radius * radius) node to time else null
         }
-        hits.sortedBy { it.second }.forEach { selected.add(it.first) }
+        hits.sortedBy { it.second }.forEach { (node, _) ->
+            selected.add(node)
+            enqueueHapticTick()
+        }
         lastX = nextX
         lastY = nextY
         invalidate()
+    }
+
+    private fun enqueueHapticTick() {
+        pendingHapticTicks++
+        if (pendingHapticTicks > 1) return
+        val delay = nextHapticUptime - SystemClock.uptimeMillis()
+        if (delay > 0) postDelayed(playHapticTick, delay) else playHapticTick.run()
+    }
+
+    private fun completePattern() {
+        completeAfterHaptics = false
+        performClick()
+        onPatternComplete(selected.toList())
     }
 
     fun showErrorState() {
@@ -128,6 +167,9 @@ internal class PatternLockView @JvmOverloads constructor(
 
     fun clearPattern() {
         removeCallbacks(reset)
+        removeCallbacks(playHapticTick)
+        pendingHapticTicks = 0
+        completeAfterHaptics = false
         selected.clear()
         error = false
         if (tracking) parent?.requestDisallowInterceptTouchEvent(false)
@@ -138,5 +180,10 @@ internal class PatternLockView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         clearPattern()
         super.onDetachedFromWindow()
+    }
+
+    private companion object {
+        // Leave room for short ticks when one motion event adds multiple nodes.
+        const val HAPTIC_INTERVAL_MS = 35L
     }
 }

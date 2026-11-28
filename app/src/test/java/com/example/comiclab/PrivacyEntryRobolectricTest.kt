@@ -1,12 +1,14 @@
 package com.example.comiclab
 
-import android.content.Intent
 import android.app.AlertDialog
+import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
@@ -35,8 +37,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowEnvironment
+import org.robolectric.shadows.ShadowView
 import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
@@ -70,6 +76,80 @@ class PrivacyEntryRobolectricTest {
             assertFalse(isSecure(activity.window))
             assertEquals(PrivacyStore.CredentialState.UNINITIALIZED, PrivacyStore.credentialState(app))
         }
+    }
+
+    @Test fun pinAcceptsImeDigitsWithoutAddingAppHapticFeedback() {
+        Robolectric.buildActivity(SettingsActivity::class.java, settingsIntent).setup().use { controller ->
+            controller.get().findViewById<View>(R.id.btnPrivacySetupCredentials).performClick()
+            val input = authDialog().findViewById<EditText>(R.id.inputPrivacyPin)
+            assertTrue(input.hasFocus())
+
+            val connection = checkNotNull(input.onCreateInputConnection(EditorInfo()))
+            assertEquals(-1, hapticAfter(input) { assertTrue(connection.commitText("1", 1)) })
+            assertEquals(-1, hapticAfter(input) { assertTrue(connection.commitText("2", 1)) })
+            assertEquals("12", input.text.toString())
+        }
+    }
+
+    @Test fun patternProvidesHapticFeedbackOnlyWhenSelectingNewNodes() = withPatternView { view ->
+        assertEquals(HapticFeedbackConstants.CLOCK_TICK, hapticAfter(view) {
+            withTouch(MotionEvent.ACTION_DOWN, 50f, 50f, view::onTouchEvent)
+        })
+        assertEquals(-1, hapticAfter(view) {
+            withTouch(MotionEvent.ACTION_MOVE, 50f, 80f, view::onTouchEvent)
+        })
+        shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+        assertEquals(HapticFeedbackConstants.CLOCK_TICK, hapticAfter(view) {
+            withTouch(MotionEvent.ACTION_MOVE, 150f, 50f, view::onTouchEvent)
+        })
+        assertEquals(-1, hapticAfter(view) {
+            withTouch(MotionEvent.ACTION_MOVE, 50f, 50f, view::onTouchEvent)
+        })
+    }
+
+    @Test
+    @Config(shadows = [HapticCountingViewShadow::class])
+    fun patternSpacesFeedbackForEveryNewNodeInOneBatchedMove() = withPatternView { view ->
+        val ticks = Shadow.extract<HapticCountingViewShadow>(view).clockTicks
+        var completed = emptyList<Int>()
+        view.onPatternComplete = { completed = it }
+        withTouch(MotionEvent.ACTION_DOWN, 50f, 50f, view::onTouchEvent)
+        withTouch(MotionEvent.ACTION_MOVE, 250f, 50f) { event ->
+            event.addBatch(event.eventTime + 1, 250f, 150f, 1f, 1f, 0)
+            view.onTouchEvent(event)
+        }
+        withTouch(MotionEvent.ACTION_UP, 250f, 150f, view::onTouchEvent)
+
+        assertTrue(completed.isEmpty())
+        assertEquals(1, ticks.size)
+        shadowOf(Looper.getMainLooper()).idleFor(350, TimeUnit.MILLISECONDS)
+        assertEquals(listOf(0, 1, 2, 5), completed)
+        assertEquals(completed.size, ticks.size)
+        assertTrue(ticks.zipWithNext().all { (first, second) -> second - first >= 35 })
+    }
+
+    @Test
+    @Config(shadows = [HapticCountingViewShadow::class])
+    fun patternDiscardsPendingFeedbackOnCancelAndLock() = withPatternView { view ->
+        val ticks = Shadow.extract<HapticCountingViewShadow>(view).clockTicks
+        val main = shadowOf(Looper.getMainLooper())
+        withTouch(MotionEvent.ACTION_DOWN, 50f, 50f, view::onTouchEvent)
+        withTouch(MotionEvent.ACTION_MOVE, 250f, 50f, view::onTouchEvent)
+        withTouch(MotionEvent.ACTION_CANCEL, 250f, 50f, view::onTouchEvent)
+
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        assertEquals(1, ticks.size)
+
+        var completed = false
+        view.onPatternComplete = { completed = true }
+        withTouch(MotionEvent.ACTION_DOWN, 50f, 50f, view::onTouchEvent)
+        withTouch(MotionEvent.ACTION_MOVE, 250f, 50f, view::onTouchEvent)
+        withTouch(MotionEvent.ACTION_UP, 250f, 150f, view::onTouchEvent)
+        PrivacySessionManager.lock()
+
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        assertEquals(2, ticks.size)
+        assertFalse(completed)
     }
 
     @Test fun setupAndCredentialChangesRequireConfirmationAndTheCurrentCredential() {
@@ -483,6 +563,45 @@ class PrivacyEntryRobolectricTest {
         val time = SystemClock.uptimeMillis()
         val event = MotionEvent.obtain(time, time, action, x, y, 0)
         return try { deliver(event) } finally { event.recycle() }
+    }
+
+    private fun withPatternView(test: (PatternLockView) -> Unit) {
+        val windowVisibilityProperty = "robolectric.areWindowsMarkedVisible"
+        val previousValue = System.setProperty(windowVisibilityProperty, "true")
+        try {
+            Robolectric.buildActivity(SettingsActivity::class.java, settingsIntent).setup().use { controller ->
+                val activity = controller.get()
+                activity.findViewById<View>(R.id.btnPrivacySetupCredentials).performClick()
+                typePin(pin)
+                typePin(pin)
+                val view = authDialog().findViewById<PatternLockView>(R.id.privacyPattern)
+                shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                assertEquals("Pattern dialog's window visibility", View.VISIBLE, view.windowVisibility)
+                view.layout(0, 0, 300, 300)
+                test(view)
+            }
+        } finally {
+            if (previousValue == null) System.clearProperty(windowVisibilityProperty)
+            else System.setProperty(windowVisibilityProperty, previousValue)
+        }
+    }
+
+    @Implements(View::class)
+    class HapticCountingViewShadow : ShadowView() {
+        val clockTicks = mutableListOf<Long>()
+
+        @Implementation
+        override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+            if (feedbackConstant == HapticFeedbackConstants.CLOCK_TICK) clockTicks.add(SystemClock.uptimeMillis())
+            return super.performHapticFeedback(feedbackConstant)
+        }
+    }
+
+    private fun hapticAfter(view: View, action: () -> Unit): Int {
+        val shadow = shadowOf(view)
+        ReflectionHelpers.setField(shadow, "hapticFeedbackPerformed", -1)
+        action()
+        return shadow.lastHapticFeedbackPerformed()
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
