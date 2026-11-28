@@ -91,7 +91,7 @@ class PrivacyEntryRobolectricTest {
         }
     }
 
-    @Test fun patternProvidesHapticFeedbackOnlyWhenSelectingNewNodes() = withPatternView { view ->
+    @Test fun patternProvidesHapticFeedbackOnlyWhenSelectingNewNodes() = withPatternView { _, view ->
         assertEquals(HapticFeedbackConstants.CLOCK_TICK, hapticAfter(view) {
             withTouch(MotionEvent.ACTION_DOWN, 50f, 50f, view::onTouchEvent)
         })
@@ -109,7 +109,7 @@ class PrivacyEntryRobolectricTest {
 
     @Test
     @Config(shadows = [HapticCountingViewShadow::class])
-    fun patternSpacesFeedbackForEveryNewNodeInOneBatchedMove() = withPatternView { view ->
+    fun patternSpacesFeedbackForEveryNewNodeInOneBatchedMove() = withPatternView { _, view ->
         val ticks = Shadow.extract<HapticCountingViewShadow>(view).clockTicks
         var completed = emptyList<Int>()
         view.onPatternComplete = { completed = it }
@@ -130,7 +130,7 @@ class PrivacyEntryRobolectricTest {
 
     @Test
     @Config(shadows = [HapticCountingViewShadow::class])
-    fun patternDiscardsPendingFeedbackOnCancelAndLock() = withPatternView { view ->
+    fun patternDiscardsPendingFeedbackOnCancelAndLock() = withPatternView { _, view ->
         val ticks = Shadow.extract<HapticCountingViewShadow>(view).clockTicks
         val main = shadowOf(Looper.getMainLooper())
         withTouch(MotionEvent.ACTION_DOWN, 50f, 50f, view::onTouchEvent)
@@ -150,6 +150,105 @@ class PrivacyEntryRobolectricTest {
         main.idleFor(350, TimeUnit.MILLISECONDS)
         assertEquals(2, ticks.size)
         assertFalse(completed)
+    }
+
+    @Test
+    @Config(shadows = [HapticCountingViewShadow::class])
+    fun firstSetupShowsProgressImmediatelyAndPublishesAfterPendingTicks() = withPatternView { activity, _ ->
+        draw(pattern)
+        val main = shadowOf(Looper.getMainLooper())
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        val confirmation = authDialog()
+        val view = confirmation.findViewById<PatternLockView>(R.id.privacyPattern)
+        val ticks = Shadow.extract<HapticCountingViewShadow>(view).clockTicks
+
+        draw(pattern)
+        assertEquals(1, ticks.size)
+        assertEquals(activity.getString(R.string.privacy_checking), status())
+        val nextTick = holdPendingHapticTick(view)
+        awaitAuth(activity)
+        assertTrue(confirmation.isShowing)
+        assertEquals(PrivacyStore.CredentialState.UNINITIALIZED, PrivacyStore.credentialState(app))
+        assertEquals(1, ticks.size)
+
+        view.post(nextTick)
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        awaitAuth(activity)
+        assertEquals(4, ticks.size)
+        assertFalse(confirmation.isShowing)
+        assertEquals(PrivacyStore.CredentialState.READY, PrivacyStore.credentialState(app))
+        assertEquals(activity.getString(R.string.privacy_credentials_ready),
+            activity.findViewById<TextView>(R.id.tvPrivacyCredentialState).text.toString())
+    }
+
+    @Test
+    @Config(shadows = [HapticCountingViewShadow::class])
+    fun lockDuringFirstSetupDiscardsPreparedCredentialsBeforeTheyCanBeWritten() = withPatternView { activity, _ ->
+        draw(pattern)
+        val main = shadowOf(Looper.getMainLooper())
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        val confirmation = authDialog()
+        val view = confirmation.findViewById<PatternLockView>(R.id.privacyPattern)
+        val ticks = Shadow.extract<HapticCountingViewShadow>(view).clockTicks
+
+        draw(pattern)
+        assertEquals(activity.getString(R.string.privacy_checking), status())
+        val nextTick = holdPendingHapticTick(view)
+        awaitAuth(activity)
+        view.post(nextTick)
+        PrivacySessionManager.lock()
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        awaitAuth(activity)
+
+        assertEquals(1, ticks.size)
+        assertFalse(confirmation.isShowing)
+        assertEquals(PrivacyStore.CredentialState.UNINITIALIZED, PrivacyStore.credentialState(app))
+    }
+
+    @Test fun hidingFirstSetupDiscardsCredentialsAlreadyWaitingForFeedback() {
+        assertHiddenSetupAllowsRetry(preparationAlreadyDelivered = true)
+    }
+
+    @Test fun hidingAndRestoringFirstSetupDiscardsTheLatePreparationResult() {
+        assertHiddenSetupAllowsRetry(preparationAlreadyDelivered = false)
+    }
+
+    private fun assertHiddenSetupAllowsRetry(preparationAlreadyDelivered: Boolean) = withPatternView { activity, _ ->
+        val main = shadowOf(Looper.getMainLooper())
+        draw(pattern)
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        val confirmation = authDialog()
+        val view = confirmation.findViewById<PatternLockView>(R.id.privacyPattern)
+        draw(pattern)
+        val pendingTick = holdPendingHapticTick(view)
+        if (preparationAlreadyDelivered) awaitAuth(activity) else awaitAuthWorker(activity)
+
+        val attachment = ReflectionHelpers.getField<Any>(view, "mAttachInfo")
+        ReflectionHelpers.setField(attachment, "mWindowVisibility", View.GONE)
+        assertTrue(confirmation.isShowing)
+        if (preparationAlreadyDelivered) {
+            pendingTick.run()
+            repeat(2) { awaitAuth(activity) }
+        } else {
+            view.postDelayed(pendingTick, 100)
+            view.dispatchWindowVisibilityChanged(View.GONE)
+        }
+        ReflectionHelpers.setField(attachment, "mWindowVisibility", View.VISIBLE)
+        view.dispatchWindowVisibilityChanged(View.VISIBLE)
+        if (!preparationAlreadyDelivered) {
+            main.idleFor(350, TimeUnit.MILLISECONDS)
+            repeat(2) { awaitAuth(activity) }
+        }
+
+        assertEquals(PrivacyStore.CredentialState.UNINITIALIZED, PrivacyStore.credentialState(app))
+        assertTrue(confirmation.isShowing)
+        assertTrue(view.isEnabled)
+
+        draw(pattern)
+        main.idleFor(350, TimeUnit.MILLISECONDS)
+        repeat(2) { awaitAuth(activity) }
+        assertEquals(PrivacyStore.CredentialState.READY, PrivacyStore.credentialState(app))
+        assertFalse(confirmation.isShowing)
     }
 
     @Test fun setupAndCredentialChangesRequireConfirmationAndTheCurrentCredential() {
@@ -458,6 +557,7 @@ class PrivacyEntryRobolectricTest {
         assertEquals(activity.getString(R.string.privacy_pattern_mismatch), status())
         draw(pattern)
         awaitAuth(activity)
+        awaitAuth(activity)
         assertEquals(PrivacyStore.CredentialState.READY, PrivacyStore.credentialState(app))
     }
 
@@ -565,7 +665,7 @@ class PrivacyEntryRobolectricTest {
         return try { deliver(event) } finally { event.recycle() }
     }
 
-    private fun withPatternView(test: (PatternLockView) -> Unit) {
+    private fun withPatternView(test: (SettingsActivity, PatternLockView) -> Unit) {
         val windowVisibilityProperty = "robolectric.areWindowsMarkedVisible"
         val previousValue = System.setProperty(windowVisibilityProperty, "true")
         try {
@@ -578,7 +678,7 @@ class PrivacyEntryRobolectricTest {
                 shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
                 assertEquals("Pattern dialog's window visibility", View.VISIBLE, view.windowVisibility)
                 view.layout(0, 0, 300, 300)
-                test(view)
+                test(activity, view)
             }
         } finally {
             if (previousValue == null) System.clearProperty(windowVisibilityProperty)
@@ -595,6 +695,12 @@ class PrivacyEntryRobolectricTest {
             if (feedbackConstant == HapticFeedbackConstants.CLOCK_TICK) clockTicks.add(SystemClock.uptimeMillis())
             return super.performHapticFeedback(feedbackConstant)
         }
+    }
+
+    private fun holdPendingHapticTick(view: PatternLockView): Runnable {
+        val tick = ReflectionHelpers.getField<Runnable>(view, "playHapticTick")
+        view.removeCallbacks(tick)
+        return tick
     }
 
     private fun hapticAfter(view: View, action: () -> Unit): Int {

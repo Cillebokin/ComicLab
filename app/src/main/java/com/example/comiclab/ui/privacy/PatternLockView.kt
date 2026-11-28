@@ -31,11 +31,12 @@ internal class PatternLockView @JvmOverloads constructor(
     private var pendingHapticTicks = 0
     private var nextHapticUptime = 0L
     private var completeAfterHaptics = false
+    private var hapticsInterrupted = false
+    private var hapticsFinishedAction: ((Boolean) -> Unit)? = null
     private val playHapticTick = object : Runnable {
         override fun run() {
             if (!isShown || windowVisibility != VISIBLE) {
-                pendingHapticTicks = 0
-                if (completeAfterHaptics) clearPattern()
+                interruptHaptics()
                 return
             }
             pendingHapticTicks--
@@ -45,9 +46,12 @@ internal class PatternLockView @JvmOverloads constructor(
                 postDelayed(this, HAPTIC_INTERVAL_MS)
             } else if (completeAfterHaptics) {
                 completePattern()
+            } else {
+                notifyHapticsFinished()
             }
         }
     }
+    var completeOnRelease = false
     var onPatternComplete: (List<Int>) -> Unit = {}
     var onPatternTooShort: () -> Unit = {}
 
@@ -106,7 +110,11 @@ internal class PatternLockView @JvmOverloads constructor(
                 invalidate()
                 if (selected.size >= 4) {
                     // Completion can replace the dialog, so let its remaining ticks play first.
-                    if (pendingHapticTicks > 0) completeAfterHaptics = true else completePattern()
+                    if (pendingHapticTicks > 0 && !completeOnRelease) {
+                        completeAfterHaptics = true
+                    } else {
+                        completePattern()
+                    }
                 } else {
                     showErrorState()
                     onPatternTooShort()
@@ -146,6 +154,7 @@ internal class PatternLockView @JvmOverloads constructor(
     }
 
     private fun enqueueHapticTick() {
+        if (pendingHapticTicks == 0 && (!isShown || windowVisibility != VISIBLE)) return
         pendingHapticTicks++
         if (pendingHapticTicks > 1) return
         val delay = nextHapticUptime - SystemClock.uptimeMillis()
@@ -156,6 +165,27 @@ internal class PatternLockView @JvmOverloads constructor(
         completeAfterHaptics = false
         performClick()
         onPatternComplete(selected.toList())
+    }
+
+    fun afterHaptics(action: (completed: Boolean) -> Unit) {
+        if (pendingHapticTicks == 0) action(!hapticsInterrupted) else hapticsFinishedAction = action
+    }
+
+    private fun notifyHapticsFinished() {
+        val action = hapticsFinishedAction
+        hapticsFinishedAction = null
+        action?.invoke(!hapticsInterrupted)
+    }
+
+    private fun interruptHaptics() {
+        if (completeAfterHaptics) {
+            clearPattern()
+        } else {
+            removeCallbacks(playHapticTick)
+            pendingHapticTicks = 0
+            hapticsInterrupted = true
+            notifyHapticsFinished()
+        }
     }
 
     fun showErrorState() {
@@ -170,11 +200,18 @@ internal class PatternLockView @JvmOverloads constructor(
         removeCallbacks(playHapticTick)
         pendingHapticTicks = 0
         completeAfterHaptics = false
+        hapticsInterrupted = false
+        hapticsFinishedAction = null
         selected.clear()
         error = false
         if (tracking) parent?.requestDisallowInterceptTouchEvent(false)
         tracking = false
         invalidate()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE && pendingHapticTicks > 0) interruptHaptics()
     }
 
     override fun onDetachedFromWindow() {

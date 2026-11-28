@@ -59,20 +59,34 @@ internal object PrivacyStore {
         patternNodes: List<Int>,
         initialDirectory: File? = null,
         canCommit: () -> Boolean = { true }
-    ): Boolean {
-        if (!validPin(pin)) return false
-        val pattern = patternValue(patternNodes) ?: return false
-        val initialPath = if (initialDirectory == null) null else markablePath(initialDirectory) ?: return false
+    ): Boolean = prepareCredentialInitialization(context, pin, patternNodes, initialDirectory, canCommit)
+        ?.invoke() ?: false
 
-        return writeToStore {
-            val preferences = PrefsGateway.open(context, PREFS_NAME)
-            if (!canCommit() || readCredentials(preferences).state != CredentialState.UNINITIALIZED) {
-                return@writeToStore false
-            }
-            val values = credentialValues(createCredential(pin), createCredential(pattern)).toMutableMap()
-            if (initialPath != null) values[KEY_PRIVACY_DIRECTORIES] = setOf(initialPath)
-            commitChanges(preferences, values + Cooldown().values()) {
-                canCommit() && (initialDirectory == null || markablePath(initialDirectory) == initialPath)
+    fun prepareCredentialInitialization(
+        context: Context,
+        pin: String,
+        patternNodes: List<Int>,
+        initialDirectory: File?,
+        canCommit: () -> Boolean
+    ): (() -> Boolean)? {
+        if (!validPin(pin)) return null
+        val pattern = patternValue(patternNodes) ?: return null
+        val initialPath = if (initialDirectory == null) null else markablePath(initialDirectory) ?: return null
+        if (!canCommit() || credentialState(context) != CredentialState.UNINITIALIZED) return null
+
+        val values = (credentialValues(createCredential(pin), createCredential(pattern)) + Cooldown().values())
+            .toMutableMap()
+        if (initialPath != null) values[KEY_PRIVACY_DIRECTORIES] = setOf(initialPath)
+
+        return {
+            writeToStore {
+                val preferences = PrefsGateway.open(context, PREFS_NAME)
+                if (!canCommit() || readCredentials(preferences).state != CredentialState.UNINITIALIZED) {
+                    return@writeToStore false
+                }
+                commitChanges(preferences, values) {
+                    canCommit() && (initialDirectory == null || markablePath(initialDirectory) == initialPath)
+                }
             }
         }
     }

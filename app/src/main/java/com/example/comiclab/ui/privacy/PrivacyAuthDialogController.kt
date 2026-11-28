@@ -68,14 +68,41 @@ internal class PrivacyAuthDialogController(
         if (PrivacyStore.credentialState(context) != CredentialState.UNINITIALIZED) return
         start { active ->
             collectNewPin(active) { _, pin ->
-                collectNewPattern(active) { prompt, pattern ->
-                    runVerification(active, prompt, {
-                        val saved = PrivacyStore.initializeCredentials(context, pin, pattern, initialDirectory) {
-                            isCurrent(active) && (initialDirectory == null || PrivacyAccessGuard.canMarkDirectory(initialDirectory))
-                        }
-                        if (saved) VerifyResult.SUCCESS else VerifyResult.STORAGE_ERROR
-                    }) { finish(active, onCompleted) }
+                collectNewPattern(active, completeConfirmationOnRelease = true) { prompt, pattern ->
+                    prepareInitialization(active, prompt, pin, pattern, initialDirectory, onCompleted)
                 }
+            }
+        }
+    }
+
+    private fun prepareInitialization(
+        active: Request,
+        prompt: Prompt,
+        pin: String,
+        pattern: List<Int>,
+        initialDirectory: File?,
+        onCompleted: () -> Unit
+    ) {
+        prompt.enableInput(false)
+        prompt.message(activity.getString(R.string.privacy_checking))
+        submit(active, prompt, {
+            runCatching {
+                PrivacyStore.prepareCredentialInitialization(context, pin, pattern, initialDirectory) {
+                    isCurrent(active) && (initialDirectory == null || PrivacyAccessGuard.canMarkDirectory(initialDirectory))
+                }
+            }.getOrNull()
+        }) { commit ->
+            prompt.pattern.afterHaptics { completed ->
+                if (!isCurrent(active) || dialog !== prompt.dialog || !prompt.dialog.isShowing) return@afterHaptics
+                if (!completed) {
+                    prompt.pattern.clearPattern()
+                    prompt.message(null)
+                    prompt.enableInput(true)
+                    return@afterHaptics
+                }
+                runVerification(active, prompt, {
+                    if (commit?.invoke() == true) VerifyResult.SUCCESS else VerifyResult.STORAGE_ERROR
+                }) { finish(active, onCompleted) }
             }
         }
     }
@@ -154,7 +181,11 @@ internal class PrivacyAuthDialogController(
         }
     }
 
-    private fun collectNewPattern(active: Request, onConfirmed: (Prompt, List<Int>) -> Unit) {
+    private fun collectNewPattern(
+        active: Request,
+        completeConfirmationOnRelease: Boolean = false,
+        onConfirmed: (Prompt, List<Int>) -> Unit
+    ) {
         patternPrompt(active, R.string.privacy_new_pattern) { _, first ->
             patternPrompt(active, R.string.privacy_confirm_pattern) { prompt, second ->
                 if (first == second) onConfirmed(prompt, second)
@@ -162,7 +193,7 @@ internal class PrivacyAuthDialogController(
                     prompt.pattern.showErrorState()
                     prompt.message(activity.getString(R.string.privacy_pattern_mismatch))
                 }
-            }
+            }.pattern.completeOnRelease = completeConfirmationOnRelease
         }
     }
 
