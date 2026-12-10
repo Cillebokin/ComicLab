@@ -22,10 +22,12 @@ internal object PrivacyStore {
     private const val KEY_ELAPSED_DEADLINE = "cooldown_elapsed_deadline"
     private const val KEY_WALL_DEADLINE = "cooldown_wall_deadline"
     private const val KEY_BOOT_COUNT = "cooldown_boot_count"
-    private const val CREDENTIAL_VERSION = 1
+    private const val LEGACY_CREDENTIAL_VERSION = 1
+    private const val CREDENTIAL_VERSION = 2
     private const val SALT_BYTES = 16
     private const val HASH_BYTES = 32
-    private const val HASH_ITERATIONS = 600_000
+    private const val LEGACY_HASH_ITERATIONS = 600_000
+    private const val HASH_ITERATIONS = 100_000
     private const val MAX_ATTEMPTS = 5
     private const val COOLDOWN_MS = 30_000L
 
@@ -300,12 +302,12 @@ internal object PrivacyStore {
         return this
     }
 
-    private enum class Kind(val saltKey: String, val hashKey: String) {
-        PIN("pin_salt", "pin_hash"),
-        PATTERN("pattern_salt", "pattern_hash")
+    private enum class Kind(val saltKey: String, val hashKey: String, val iterationsKey: String) {
+        PIN("pin_salt", "pin_hash", "pin_iterations"),
+        PATTERN("pattern_salt", "pattern_hash", "pattern_iterations")
     }
 
-    private data class Credential(val salt: ByteArray, val hash: ByteArray)
+    private data class Credential(val salt: ByteArray, val hash: ByteArray, val iterations: Int)
 
     private data class Credentials(
         val state: CredentialState,
@@ -317,11 +319,13 @@ internal object PrivacyStore {
 
     private fun readCredentials(preferences: SharedPreferences): Credentials {
         val values = preferences.all
-        if (values[KEY_CREDENTIAL_VERSION] != CREDENTIAL_VERSION) {
+        val version = values[KEY_CREDENTIAL_VERSION]
+        val legacy = version == LEGACY_CREDENTIAL_VERSION
+        if (!legacy && version != CREDENTIAL_VERSION) {
             val marks = values[KEY_PRIVACY_DIRECTORIES]
             val noMarks = marks == null || (marks is Set<*> && marks.isEmpty())
             val noCredentials = KEY_CREDENTIAL_VERSION !in values &&
-                Kind.entries.none { it.saltKey in values || it.hashKey in values }
+                Kind.entries.none { it.saltKey in values || it.hashKey in values || it.iterationsKey in values }
             val state = if (noMarks && noCredentials) {
                 CredentialState.UNINITIALIZED
             } else {
@@ -330,16 +334,18 @@ internal object PrivacyStore {
             return Credentials(state)
         }
 
-        val pin = decodeCredential(values, Kind.PIN) ?: return Credentials(CredentialState.CORRUPTED_LOCKED)
-        val pattern = decodeCredential(values, Kind.PATTERN)
+        val pin = decodeCredential(values, Kind.PIN, legacy) ?: return Credentials(CredentialState.CORRUPTED_LOCKED)
+        val pattern = decodeCredential(values, Kind.PATTERN, legacy)
         val state = if (pattern == null) CredentialState.PIN_ONLY_RECOVERABLE else CredentialState.READY
         return Credentials(state, pin, pattern)
     }
 
-    private fun decodeCredential(values: Map<String, *>, kind: Kind): Credential? {
+    private fun decodeCredential(values: Map<String, *>, kind: Kind, legacy: Boolean): Credential? {
         val salt = decodePart(values[kind.saltKey], SALT_BYTES) ?: return null
         val hash = decodePart(values[kind.hashKey], HASH_BYTES) ?: return null
-        return Credential(salt, hash)
+        val iterations = if (legacy) LEGACY_HASH_ITERATIONS else values[kind.iterationsKey] as? Int ?: return null
+        if (iterations != LEGACY_HASH_ITERATIONS && iterations != HASH_ITERATIONS) return null
+        return Credential(salt, hash, iterations)
     }
 
     private fun decodePart(value: Any?, size: Int): ByteArray? {
@@ -357,19 +363,21 @@ internal object PrivacyStore {
             KEY_CREDENTIAL_VERSION to CREDENTIAL_VERSION,
             Kind.PIN.saltKey to encoder.encodeToString(pin.salt),
             Kind.PIN.hashKey to encoder.encodeToString(pin.hash),
+            Kind.PIN.iterationsKey to pin.iterations,
             Kind.PATTERN.saltKey to encoder.encodeToString(pattern.salt),
-            Kind.PATTERN.hashKey to encoder.encodeToString(pattern.hash)
+            Kind.PATTERN.hashKey to encoder.encodeToString(pattern.hash),
+            Kind.PATTERN.iterationsKey to pattern.iterations
         )
     }
 
     private fun createCredential(input: String): Credential {
         val salt = ByteArray(SALT_BYTES).also(random::nextBytes)
-        return Credential(salt, deriveHash(input, salt))
+        return Credential(salt, deriveHash(input, salt, HASH_ITERATIONS), HASH_ITERATIONS)
     }
 
-    private fun deriveHash(input: String, salt: ByteArray): ByteArray {
+    private fun deriveHash(input: String, salt: ByteArray, iterations: Int): ByteArray {
         val password = input.toCharArray()
-        val spec = PBEKeySpec(password, salt, HASH_ITERATIONS, HASH_BYTES * Byte.SIZE_BITS)
+        val spec = PBEKeySpec(password, salt, iterations, HASH_BYTES * Byte.SIZE_BITS)
         password.fill('\u0000')
         return try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
@@ -414,7 +422,7 @@ internal object PrivacyStore {
         if (!commitChanges(preferences, reserved.values())) return@writeToStore VerifyResult.STORAGE_ERROR
 
         val credential = if (kind == Kind.PIN) pin else checkNotNull(pattern)
-        if (!MessageDigest.isEqual(credential.hash, deriveHash(input, credential.salt))) {
+        if (!MessageDigest.isEqual(credential.hash, deriveHash(input, credential.salt, credential.iterations))) {
             if (reserved.attempts == MAX_ATTEMPTS) {
                 val failedAt = clock ?: readClock(context)
                 val locked = Cooldown.locked(failedAt, COOLDOWN_MS)

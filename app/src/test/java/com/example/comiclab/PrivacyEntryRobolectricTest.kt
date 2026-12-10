@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -37,6 +38,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
@@ -105,6 +107,39 @@ class PrivacyEntryRobolectricTest {
         assertEquals(-1, hapticAfter(view) {
             withTouch(MotionEvent.ACTION_MOVE, 50f, 50f, view::onTouchEvent)
         })
+    }
+
+    @Test fun settingPatternReservesSpaceForStatusBeforeAnErrorAppears() = withPatternView { activity, _ ->
+        val message = authDialog().findViewById<TextView>(R.id.tvPrivacyCredentialMessage)
+        val initialHeight = measureCredentialContent(message)
+        draw(pattern.take(3))
+        assertEquals(activity.getString(R.string.privacy_pattern_length), status())
+        assertEquals(initialHeight, measureCredentialContent(message))
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun verifyingPatternKeepsHeightAcrossShortAndWrappedStatusMessages() {
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        withMain(root()) { activity ->
+            assertTrue(pull(activity))
+            awaitAuth(activity)
+            val message = authDialog().findViewById<TextView>(R.id.tvPrivacyCredentialMessage)
+            message.setTextSize(TypedValue.COMPLEX_UNIT_PX, message.textSize * 1.6f)
+            val initialHeight = measureCredentialContent(message)
+
+            authDialog().findViewById<PatternLockView>(R.id.privacyPattern).onPatternComplete(otherPattern)
+            assertEquals(activity.getString(R.string.privacy_checking), status())
+            assertEquals(initialHeight, measureCredentialContent(message))
+            awaitAuth(activity)
+            assertEquals(activity.getString(R.string.privacy_wrong_credential), status())
+            assertEquals(initialHeight, measureCredentialContent(message))
+
+            message.setText(R.string.privacy_credentials_write_failed)
+            assertEquals(initialHeight, measureCredentialContent(message))
+            assertTrue(message.lineCount >= 2)
+        }
     }
 
     @Test
@@ -477,9 +512,12 @@ class PrivacyEntryRobolectricTest {
             assertTrue(pull(activity))
             awaitAuth(activity)
             val dialog = authDialog()
+            val message = dialog.findViewById<TextView>(R.id.tvPrivacyCredentialMessage)
+            val initialHeight = measureCredentialContent(message)
             draw(otherPattern)
             awaitAuth(activity)
             assertEquals(activity.getString(R.string.privacy_cooldown, 30L), status())
+            assertEquals(initialHeight, measureCredentialContent(message))
             assertFalse(dialog.findViewById<PatternLockView>(R.id.privacyPattern).isEnabled)
             PrivacySessionManager.lock()
             assertFalse(dialog.isShowing)
@@ -523,12 +561,84 @@ class PrivacyEntryRobolectricTest {
             list.layout(0, 0, 400, 520)
             assertFalse(list.canScrollVertically(-1))
 
+            val density = activity.resources.displayMetrics.density
+            val shallowY = 40f + 299f * density
+            withTouch(MotionEvent.ACTION_DOWN, 35f, 40f, view::dispatchTouchEvent)
+            withTouch(MotionEvent.ACTION_MOVE, 35f, shallowY, view::dispatchTouchEvent)
+            assertTrue(list.translationY > 0f)
+            withTouch(MotionEvent.ACTION_UP, 35f, shallowY, view::dispatchTouchEvent)
+            assertFalse(authController(activity).isShowing)
+
+            val deepY = 40f + 300f * density
             withTouch(MotionEvent.ACTION_DOWN, 35f, 40f, view::dispatchTouchEvent)
             withTouch(MotionEvent.ACTION_MOVE, 38f, 92f, view::dispatchTouchEvent)
-            withTouch(MotionEvent.ACTION_MOVE, 39f, 330f, view::dispatchTouchEvent)
-            withTouch(MotionEvent.ACTION_UP, 39f, 330f, view::dispatchTouchEvent)
+            withTouch(MotionEvent.ACTION_MOVE, 39f, deepY, view::dispatchTouchEvent)
+            assertTrue(list.translationY > 0f)
+            assertFalse(authController(activity).isShowing)
+            withTouch(MotionEvent.ACTION_UP, 39f, deepY, view::dispatchTouchEvent)
             assertTrue(authDialog().isShowing)
             assertTrue(isSecure(activity.window))
+            shadowOf(Looper.getMainLooper()).idleFor(250, TimeUnit.MILLISECONDS)
+            assertEquals(0f, list.translationY, 0f)
+        }
+    }
+
+    @Test fun privacyPullFollowsTheFingerAndReboundsBelowTheThreshold() {
+        val root = root()
+        assertTrue(File(root, "comic.cbz").createNewFile())
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        withMain(root) { activity ->
+            val view = activity.findViewById<PrivacyPullDownLayout>(R.id.privacyPullDownLayout)
+            val list = activity.findViewById<ListView>(R.id.listFiles)
+            val hint = activity.findViewById<TextView>(R.id.tvPrivacyPullHint)
+            view.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(520, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, 400, 520)
+            val density = activity.resources.displayMetrics.density
+
+            withTouch(MotionEvent.ACTION_DOWN, 35f, 40f, view::dispatchTouchEvent)
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 40f * density, view::dispatchTouchEvent)
+            val initialOffset = list.translationY
+            assertTrue(initialOffset > 0f)
+            assertTrue(initialOffset < 40f * density)
+            assertEquals(View.INVISIBLE, hint.visibility)
+            assertNull(hint.background)
+
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 199f * density, view::dispatchTouchEvent)
+            assertEquals(View.INVISIBLE, hint.visibility)
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 200f * density, view::dispatchTouchEvent)
+            assertEquals(View.VISIBLE, hint.visibility)
+            val startTranslation = hint.translationY
+            assertEquals((hint.paddingBottom - hint.height).toFloat(), startTranslation, 0.01f)
+
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 225f * density, view::dispatchTouchEvent)
+            val revealedTranslation = hint.translationY
+            assertTrue(revealedTranslation > startTranslation)
+            assertTrue(revealedTranslation < 0f)
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 290f * density, view::dispatchTouchEvent)
+            assertTrue(list.translationY > initialOffset)
+            assertTrue(hint.translationY > revealedTranslation)
+            assertEquals(activity.getString(R.string.privacy_pull_hint), hint.text.toString())
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 225f * density, view::dispatchTouchEvent)
+            assertEquals(revealedTranslation, hint.translationY, 0.01f)
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 199f * density, view::dispatchTouchEvent)
+            assertEquals(View.INVISIBLE, hint.visibility)
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 40f * density, view::dispatchTouchEvent)
+            assertEquals(initialOffset, list.translationY, 0.01f)
+            assertEquals(View.INVISIBLE, hint.visibility)
+
+            withTouch(MotionEvent.ACTION_UP, 35f, 40f + 40f * density, view::dispatchTouchEvent)
+            assertFalse(authController(activity).isShowing)
+            shadowOf(Looper.getMainLooper()).idleFor(250, TimeUnit.MILLISECONDS)
+            assertEquals(0f, list.translationY, 0f)
+            assertEquals(View.INVISIBLE, hint.visibility)
+
+            withTouch(MotionEvent.ACTION_DOWN, 35f, 40f, view::dispatchTouchEvent)
+            withTouch(MotionEvent.ACTION_MOVE, 35f, 40f + 290f * density, view::dispatchTouchEvent)
+            assertTrue(list.translationY > 0f)
+            PrivacySessionManager.lock()
+            assertEquals(0f, list.translationY, 0f)
+            assertFalse(authController(activity).isShowing)
         }
     }
 
@@ -637,6 +747,14 @@ class PrivacyEntryRobolectricTest {
     private fun status(): String =
         authDialog().findViewById<TextView>(R.id.tvPrivacyCredentialMessage).text.toString()
 
+    private fun measureCredentialContent(message: TextView): Int {
+        val content = message.parent as View
+        val width = (260 * message.resources.displayMetrics.density).toInt()
+        content.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        return content.measuredHeight
+    }
+
     private fun draw(nodes: List<Int>) {
         val view = authDialog().findViewById<PatternLockView>(R.id.privacyPattern)
         assertTrue(view.isEnabled)
@@ -652,8 +770,9 @@ class PrivacyEntryRobolectricTest {
     private fun pull(activity: MainActivity, horizontal: Boolean = false): Boolean {
         val layout = activity.findViewById<PrivacyPullDownLayout>(R.id.privacyPullDownLayout)
         withTouch(MotionEvent.ACTION_DOWN, 30f, 30f, layout::onInterceptTouchEvent)
-        val x = if (horizontal) 310f else 32f
-        val y = if (horizontal) 45f else 310f
+        val end = 30f + 310f * activity.resources.displayMetrics.density
+        val x = if (horizontal) end else 32f
+        val y = if (horizontal) 45f else end
         val intercept = withTouch(MotionEvent.ACTION_MOVE, x, y, layout::onInterceptTouchEvent)
         if (intercept) withTouch(MotionEvent.ACTION_UP, x, y, layout::onTouchEvent)
         return intercept

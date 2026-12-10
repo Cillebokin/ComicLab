@@ -10,6 +10,8 @@ import com.example.comiclab.core.store.PrivacyStore.VerifyResult
 import java.io.File
 import java.time.Duration
 import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -61,7 +63,57 @@ class PrivacyStoreCredentialsTest {
         for (key in listOf("pin_hash", "pattern_hash")) {
             assertEquals(32, Base64.getDecoder().decode(prefs.getString(key, null)!!).size)
         }
+        assertEquals(2, prefs.getInt("credential_version", 0))
+        assertStoredCredential("pin", pin, 100_000)
+        assertStoredCredential("pattern", pattern.joinToString("-"), 100_000)
         assertFalse(prefs.all.values.any { it == pin || it == "0-1-2-5" })
+    }
+
+    @Test
+    fun legacyCredentialsKeepTheirIterationsUntilIndividuallyChanged() {
+        val pinSalt = ByteArray(16) { it.toByte() }
+        val patternSalt = ByteArray(16) { (it + 16).toByte() }
+        val oldPatternHash = credentialHash(pattern.joinToString("-"), patternSalt, 600_000)
+        val encoder = Base64.getEncoder()
+        assertTrue(prefs.edit().putInt("credential_version", 1)
+            .putString("pin_salt", encoder.encodeToString(pinSalt))
+            .putString("pin_hash", credentialHash(pin, pinSalt, 600_000))
+            .putString("pattern_salt", encoder.encodeToString(patternSalt))
+            .putString("pattern_hash", oldPatternHash)
+            .commit())
+
+        assertEquals(CredentialState.READY, PrivacyStore.credentialState(context))
+        assertEquals(VerifyResult.SUCCESS, PrivacyStore.verifyPin(context, pin, now))
+        assertEquals(VerifyResult.SUCCESS, PrivacyStore.verifyPattern(context, pattern, now))
+        assertEquals(1, prefs.getInt("credential_version", 0))
+
+        val replacementPin = "654321"
+        assertEquals(VerifyResult.SUCCESS, PrivacyStore.updatePinWithOldPin(context, pin, replacementPin, now))
+        assertEquals(2, prefs.getInt("credential_version", 0))
+        assertStoredCredential("pin", replacementPin, 100_000)
+        assertEquals(600_000, prefs.getInt("pattern_iterations", 0))
+        assertEquals(oldPatternHash, prefs.getString("pattern_hash", null))
+        assertEquals(VerifyResult.SUCCESS, PrivacyStore.verifyPin(context, replacementPin, now))
+        assertEquals(VerifyResult.SUCCESS, PrivacyStore.verifyPattern(context, pattern, now))
+
+        assertEquals(VerifyResult.SUCCESS,
+            PrivacyStore.updatePatternWithOldPattern(context, pattern, differentPattern, now))
+        assertStoredCredential("pattern", differentPattern.joinToString("-"), 100_000)
+        assertEquals(VerifyResult.SUCCESS, PrivacyStore.verifyPattern(context, differentPattern, now))
+    }
+
+    @Test
+    fun invalidIterationMetadataUsesExistingCredentialRecoveryRules() {
+        initialize()
+        assertTrue(prefs.edit().putInt("pattern_iterations", Int.MAX_VALUE).commit())
+        assertEquals(CredentialState.PIN_ONLY_RECOVERABLE, PrivacyStore.credentialState(context))
+        assertEquals(VerifyResult.INVALID_STATE, PrivacyStore.verifyPattern(context, pattern, now))
+        assertEquals(VerifyResult.SUCCESS, PrivacyStore.resetPatternWithPin(context, pin, differentPattern, now))
+        assertStoredCredential("pattern", differentPattern.joinToString("-"), 100_000)
+
+        assertTrue(prefs.edit().remove("pin_iterations").commit())
+        assertEquals(CredentialState.CORRUPTED_LOCKED, PrivacyStore.credentialState(context))
+        assertEquals(VerifyResult.INVALID_STATE, PrivacyStore.verifyPin(context, pin, now))
     }
 
     @Test
@@ -293,6 +345,18 @@ class PrivacyStoreCredentialsTest {
 
     private fun initialize() {
         assertTrue(PrivacyStore.initializeCredentials(context, pin, pattern))
+    }
+
+    private fun assertStoredCredential(key: String, input: String, iterations: Int) {
+        val salt = Base64.getDecoder().decode(prefs.getString("${key}_salt", null)!!)
+        assertEquals(iterations, prefs.getInt("${key}_iterations", 0))
+        assertEquals(credentialHash(input, salt, iterations), prefs.getString("${key}_hash", null))
+    }
+
+    private fun credentialHash(input: String, salt: ByteArray, iterations: Int): String {
+        val spec = PBEKeySpec(input.toCharArray(), salt, iterations, 256)
+        val hash = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return Base64.getEncoder().encodeToString(hash)
     }
 
     private fun initializeAndLock() {

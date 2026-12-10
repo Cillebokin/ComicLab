@@ -315,11 +315,11 @@
                 android:id="@+id/tvPrivacyPullHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@drawable/bg_file_picker_card"
                 android:gravity="center"
                 android:padding="12dp"
+                android:text="@string/privacy_pull_hint"
                 android:textColor="@color/comiclab_text_secondary"
-                android:visibility="gone" />
+                android:visibility="invisible" />
         </com.example.comiclab.ui.privacy.PrivacyPullDownLayout>
 
         <TextView

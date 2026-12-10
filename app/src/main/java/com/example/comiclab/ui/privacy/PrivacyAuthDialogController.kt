@@ -9,7 +9,6 @@ import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.example.comiclab.R
 import com.example.comiclab.core.store.PrivacyStore
@@ -37,7 +36,7 @@ internal class PrivacyAuthDialogController(
         val dialog: AlertDialog,
         val pin: EditText,
         val pattern: PatternLockView,
-        val status: TextView
+        val status: PrivacyCredentialStatusView
     ) {
         fun enableInput(enabled: Boolean) {
             pin.isEnabled = enabled
@@ -48,7 +47,11 @@ internal class PrivacyAuthDialogController(
 
         fun message(text: String?) {
             status.text = text
-            status.visibility = if (text == null) View.GONE else View.VISIBLE
+            status.visibility = when {
+                text != null -> View.VISIBLE
+                status.reserveForPattern -> View.INVISIBLE
+                else -> View.GONE
+            }
         }
     }
 
@@ -279,7 +282,10 @@ internal class PrivacyAuthDialogController(
             pin.requestFocus()
             dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         }
-        val prompt = Prompt(dialog, pin, pattern, view.findViewById(R.id.tvPrivacyCredentialMessage))
+        val status = view.findViewById<PrivacyCredentialStatusView>(R.id.tvPrivacyCredentialMessage)
+        status.reserveForPattern = !usePin
+        val prompt = Prompt(dialog, pin, pattern, status)
+        prompt.message(null)
         show(active, dialog)
         if (onForgot != null) {
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
