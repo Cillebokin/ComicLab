@@ -7,7 +7,7 @@ import android.os.AsyncTask
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
-import android.util.Log
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import android.view.GestureDetector
 import android.view.MotionEvent
 import com.davemorrissey.labs.subscaleview.ImageSource
@@ -24,6 +24,7 @@ class ReaderSubsamplingImageView @JvmOverloads constructor(
     var onReaderTap: (() -> Unit)? = null
     internal var onReaderImageLoaded: (() -> Unit)? = null
     internal var onReaderImageLoadFailed: (() -> Unit)? = null
+    internal var failureLog = ReaderFailureLog.redacted
 
     private val readerMainHandler = Handler(Looper.getMainLooper())
     private val readerDecodeExecutor = ReaderDecodeExecutor()
@@ -210,7 +211,7 @@ class ReaderSubsamplingImageView @JvmOverloads constructor(
                 }
                 .onFailure {
                     sourceFailure = it
-                    Log.w(READER_VIEW_LOG_TAG, "Subsampling image source could not be applied", it)
+                    failureLog.warn(READER_VIEW_LOG_TAG, "Subsampling image source could not be applied", it)
                 }
         }
         imageTransitionRunning = false
@@ -236,7 +237,7 @@ class ReaderSubsamplingImageView @JvmOverloads constructor(
         transitionCallbacks.clear()
         callbacks.forEach { callback ->
             runCatching { callback(result) }
-                .onFailure { Log.w(READER_VIEW_LOG_TAG, "Subsampling transition callback failed", it) }
+                .onFailure { failureLog.warn(READER_VIEW_LOG_TAG, "Subsampling transition callback failed", it) }
         }
     }
 
@@ -250,7 +251,7 @@ class ReaderSubsamplingImageView @JvmOverloads constructor(
         closeCallbacks.clear()
         callbacks.forEach { callback ->
             runCatching { callback(result) }
-                .onFailure { Log.w(READER_VIEW_LOG_TAG, "Subsampling close callback failed", it) }
+                .onFailure { failureLog.warn(READER_VIEW_LOG_TAG, "Subsampling close callback failed", it) }
         }
     }
 
@@ -276,7 +277,7 @@ class ReaderSubsamplingImageView @JvmOverloads constructor(
             }
             runCatching { delegate.execute(task) }
                 .onFailure {
-                    Log.w(READER_VIEW_LOG_TAG, "Subsampling task submission failed", it)
+                    failureLog.warn(READER_VIEW_LOG_TAG, "Subsampling task submission failed", it)
                     task.cancelBeforeStart()
                 }
         }

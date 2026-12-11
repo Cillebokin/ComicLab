@@ -1,5 +1,6 @@
 package com.example.comiclab.ebook
 
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.ebook.epub.EpubParser
 import com.example.comiclab.ebook.html.EbookHtmlRenderer
 import com.example.comiclab.ebook.html.EbookStyle
@@ -13,7 +14,8 @@ internal class PreparedEbookDocument private constructor(
     val htmlFile: File,
     val htmlChars: Long,
     private val chapterFiles: Map<Int, File>,
-    val contentsAnchors: Map<EbookContentsEntry, String>
+    val contentsAnchors: Map<EbookContentsEntry, String>,
+    private val failureLog: ReaderFailureLog
 ) : AutoCloseable {
     private val lock = Any()
     private var closed = false
@@ -36,7 +38,7 @@ internal class PreparedEbookDocument private constructor(
             }.also(streams::add)
         } catch (error: java.io.IOException) {
             readFailed = true
-            android.util.Log.w("ComicLabEbook", "Unable to open prepared ebook document", error)
+            failureLog.warn("ComicLabEbook", "Unable to open prepared ebook document", error)
             null
         }
     }
@@ -72,7 +74,8 @@ internal class PreparedEbookDocument private constructor(
         }
 
         fun prepare(session: EbookSession, cacheDir: File, style: EbookStyle = EbookStyle(),
-                    limits: EbookContentLimits = EbookContentLimits.forHeap()): PreparedEbookDocument {
+                    limits: EbookContentLimits = EbookContentLimits.forHeap(),
+                    failureLog: ReaderFailureLog = ReaderFailureLog.redacted): PreparedEbookDocument {
             var file: File? = null
             val chapters = linkedMapOf<Int, File>()
             try {
@@ -87,7 +90,7 @@ internal class PreparedEbookDocument private constructor(
                                 EpubParser().decodeXml(input.readEbookBytes(limits.maxEntryBytes))
                             }
                         } catch (error: java.io.IOException) {
-                            android.util.Log.w("ComicLabEbook", "Unable to load SVG resource ${resource.id}", error)
+                            failureLog.warn("ComicLabEbook", "Unable to load SVG resource", error, ordinaryDetail = resource.id)
                             null
                         }
                     }
@@ -116,7 +119,7 @@ internal class PreparedEbookDocument private constructor(
                 }
                 checkEbookCancellation()
                 session.releaseChapterContent()
-                return PreparedEbookDocument(session, file, chars, chapters, contentsAnchors)
+                return PreparedEbookDocument(session, file, chars, chapters, contentsAnchors, failureLog)
             } catch (error: Throwable) {
                 chapters.values.forEach(::discard)
                 file?.let(::discard)

@@ -1,8 +1,8 @@
 package com.example.comiclab.ui.reader.manga
 
 import android.content.Context
-import android.util.Log
 import com.example.comiclab.core.diagnostics.CrashLogManager
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.core.store.ReaderProgressStore
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -37,7 +37,8 @@ internal class MangaReaderProgressController(
         offset: Int,
         forceCommit: Boolean,
         coveredPosition: Int? = null,
-        totalCount: Int? = null
+        totalCount: Int? = null,
+        failureLog: ReaderFailureLog = ReaderFailureLog(context, file)
     ) {
         val executor = executorProvider()
         if (executor.isShutdown) return
@@ -53,7 +54,7 @@ internal class MangaReaderProgressController(
                     val saved = try {
                         if (forceCommit) write.commit() else write.apply()
                     } catch (exception: RuntimeException) {
-                        Log.w("ComicLabReader", "reader progress write failed", exception)
+                        failureLog.warn("ComicLabReader", "reader progress write failed", exception)
                         false
                     }
                     if (saved) {
@@ -72,7 +73,7 @@ internal class MangaReaderProgressController(
         } catch (exception: RuntimeException) {
             latestSave.compareAndSet(request, null)
             if (exception !is RejectedExecutionException) {
-                Log.w("ComicLabReader", "reader progress enqueue failed", exception)
+                failureLog.warn("ComicLabReader", "reader progress enqueue failed", exception)
             }
         }
     }

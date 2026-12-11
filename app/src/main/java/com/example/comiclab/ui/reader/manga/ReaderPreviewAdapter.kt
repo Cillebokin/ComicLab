@@ -14,6 +14,7 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.example.comiclab.ComicArchive
 import com.example.comiclab.R
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.ExecutorService
@@ -29,6 +30,7 @@ class ReaderPreviewAdapter(
     private val onPageClick: (position: Int) -> Unit
 ) : RecyclerView.Adapter<ReaderPreviewAdapter.PreviewViewHolder>() {
 
+    internal var failureLog = ReaderFailureLog(context, archiveFile)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var decodeExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val loadingPositions = Collections.synchronizedSet(mutableSetOf<Int>())
@@ -199,7 +201,7 @@ class ReaderPreviewAdapter(
                 }
                 synchronized(sessionLock) {
                     runCatching { (sharedSession ?: readerSession)?.close() }
-                        .onFailure { Log.w(LOG_TAG, "reader preview session close failed", it) }
+                        .onFailure { failureLog.warn(LOG_TAG, "reader preview session close failed", it) }
                     readerSession = null
                 }
             },
@@ -223,7 +225,7 @@ class ReaderPreviewAdapter(
                 )
             } catch (failure: InterruptedException) {
                 interrupted = true
-                Log.w(LOG_TAG, "reader preview close wait interrupted; continuing to protect the session", failure)
+                failureLog.warn(LOG_TAG, "reader preview close wait interrupted; continuing to protect the session", failure)
             }
 
             while (!decodeExecutor.isTerminated) {
@@ -337,7 +339,7 @@ class ReaderPreviewAdapter(
             Log.w(LOG_TAG, "reader preview thumbnail OOM position=$position")
             System.gc()
         } else if (failure != null) {
-            Log.w(LOG_TAG, "reader preview thumbnail failed position=$position", failure)
+            failureLog.warn(LOG_TAG, "reader preview thumbnail failed position=$position", failure)
         }
 
         if (failure !is OutOfMemoryError && attempt < MAX_PREVIEW_DECODE_ATTEMPTS) {
@@ -376,7 +378,7 @@ class ReaderPreviewAdapter(
         runCatching {
             notifyDataSetChanged()
         }.onFailure {
-            Log.w(LOG_TAG, "reader preview refresh failed after memory trim", it)
+            failureLog.warn(LOG_TAG, "reader preview refresh failed after memory trim", it)
         }
     }
 
@@ -384,7 +386,7 @@ class ReaderPreviewAdapter(
         runCatching {
             notifyItemChanged(position)
         }.onFailure {
-            Log.w(LOG_TAG, "reader preview refresh failed position=$position", it)
+            failureLog.warn(LOG_TAG, "reader preview refresh failed position=$position", it)
         }
     }
 

@@ -29,6 +29,7 @@ class MangaReaderPrepareActivity : AppCompatActivity() {
 
     private var prepareExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
+    private val failureLog get() = sourcePrivacy.failureLog
     private val sourcePrivacy = ReaderSourcePrivacy(this) {
         stopPreparation()
         discardPreparedCache()
@@ -159,7 +160,7 @@ class MangaReaderPrepareActivity : AppCompatActivity() {
             try {
                 prepareCacheOnWorker(file, outputDir)
             } catch (throwable: Throwable) {
-                android.util.Log.e("ComicLabPrepare", "prepared reader task failed", throwable)
+                failureLog.error("ComicLabPrepare", "prepared reader task failed", throwable)
                 handler.post {
                     if (!destroyed && sourcePrivacy.checkAccess()) {
                         discardPreparedCache()
@@ -353,7 +354,7 @@ class MangaReaderPrepareActivity : AppCompatActivity() {
             handoff.requestDeleteAndClose()
             handoffLease = null
             discardPreparedCache()
-            android.util.Log.e("ComicLabPrepare", "failed to launch prepared reader", throwable)
+            failureLog.error("ComicLabPrepare", "failed to launch prepared reader", throwable)
             showError(R.string.reader_prepare_cache_failure)
             return
         }
@@ -387,7 +388,7 @@ class MangaReaderPrepareActivity : AppCompatActivity() {
         try {
             startActivity(intent)
         } catch (throwable: Throwable) {
-            android.util.Log.e("ComicLabPrepare", "failed to launch reader", throwable)
+            failureLog.error("ComicLabPrepare", "failed to launch reader", throwable)
             showError(R.string.reader_prepare_cache_failure)
             return
         }

@@ -166,6 +166,7 @@ class MangaReaderActivity : AppCompatActivity() {
     }
 
     private var archiveFile: File? = null
+    private val failureLog get() = sourcePrivacy.failureLog
     private var pageEnhancementDialog: PageEnhancementDialog? = null
     private var readerSessionMarker: String? = null
     private var imageEntries: List<String> = emptyList()
@@ -916,7 +917,7 @@ class MangaReaderActivity : AppCompatActivity() {
 
     private fun closeUnboundReaderSession(session: ComicArchive.ImageReaderSession) {
         runCatching { session.close() }.onFailure {
-            Log.w(READER_LOG_TAG, "unbound reader session failed to close", it)
+            failureLog.warn(READER_LOG_TAG, "unbound reader session failed to close", it)
         }
     }
 
@@ -950,6 +951,7 @@ class MangaReaderActivity : AppCompatActivity() {
             doublePageReading = isDoublePageReading(),
             coverSinglePage = readerCoverSinglePageEnabled,
             spreadAnchorSourcePosition = doublePageSpreadAnchorSourcePosition,
+            failureLog = failureLog,
             onPageReady = { position ->
                 if (isPendingReaderPosition(position)) {
                     applyPendingReaderPosition()
@@ -1005,6 +1007,7 @@ class MangaReaderActivity : AppCompatActivity() {
                 doublePageReading = isDoublePageReading(),
                 coverSinglePage = readerCoverSinglePageEnabled,
                 spreadAnchorSourcePosition = doublePageSpreadAnchorSourcePosition,
+                failureLog = failureLog,
                 onPageReady = { position ->
                     recordInitialReaderPageReady(position, prepared = false)
                     if (isPendingReaderPosition(position)) {
@@ -1028,7 +1031,7 @@ class MangaReaderActivity : AppCompatActivity() {
             initializeReaderPosition(entries)
             return true
         } catch (throwable: Throwable) {
-            Log.e(READER_LOG_TAG, "reader adapter binding failed", throwable)
+            failureLog.error(READER_LOG_TAG, "reader adapter binding failed", throwable)
             if (pageAdapter !== previousPageAdapter) {
                 pageAdapter?.close()
                 pageAdapter = null
@@ -1076,7 +1079,7 @@ class MangaReaderActivity : AppCompatActivity() {
                 jumpReaderToPage(position)
                 showReaderControlsTemporarily()
             }
-        )
+        ).also { it.failureLog = failureLog }
         readerPreviewAdapter = adapter
         adapter.setDecodingEnabled(readerPreviewPanelVisible)
         listReaderPreview.adapter = adapter
@@ -1707,7 +1710,8 @@ class MangaReaderActivity : AppCompatActivity() {
             offset = offsetToSave,
             forceCommit = forceCommit,
             coveredPosition = coveredPosition,
-            totalCount = imageEntries.size
+            totalCount = imageEntries.size,
+            failureLog = failureLog
         )
     }
 
@@ -2311,7 +2315,7 @@ class MangaReaderActivity : AppCompatActivity() {
                 readerLoadExecutor.execute(task)
             } catch (throwable: Throwable) {
                 task.cancelBeforeRun()
-                Log.e(READER_LOG_TAG, "reader load task was rejected", throwable)
+                failureLog.error(READER_LOG_TAG, "reader load task was rejected", throwable)
             }
             return
         }
@@ -2323,7 +2327,7 @@ class MangaReaderActivity : AppCompatActivity() {
                 }
             }
         } catch (throwable: Throwable) {
-            Log.e(READER_LOG_TAG, "reader load task was rejected", throwable)
+            failureLog.error(READER_LOG_TAG, "reader load task was rejected", throwable)
         }
     }
 
@@ -2331,7 +2335,7 @@ class MangaReaderActivity : AppCompatActivity() {
         try {
             block()
         } catch (throwable: Throwable) {
-            Log.e(READER_LOG_TAG, "reader load task failed", throwable)
+            failureLog.error(READER_LOG_TAG, "reader load task failed", throwable)
         }
     }
 

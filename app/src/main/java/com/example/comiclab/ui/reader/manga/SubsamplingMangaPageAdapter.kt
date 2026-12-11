@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -54,7 +55,8 @@ internal class SubsamplingMangaPageAdapter(
     private val onPageTap: () -> Unit,
     private val onPageDecoded: (position: Int) -> Unit = {},
     private val closeWaitTimeoutMs: Long = PREPARED_READER_CLOSE_WAIT_TIMEOUT_MS,
-    private val spreadAnchorSourcePosition: Int? = null
+    private val spreadAnchorSourcePosition: Int? = null,
+    private val failureLog: ReaderFailureLog = ReaderFailureLog(context, archiveFile)
 ) : RecyclerView.Adapter<SubsamplingMangaPageAdapter.PageViewHolder>(),
     ReaderPageAdapterController {
 
@@ -117,6 +119,7 @@ internal class SubsamplingMangaPageAdapter(
             onReaderTap = onPageTap
         }
         val imageView = ReaderSubsamplingImageView(context).apply {
+            failureLog = this@SubsamplingMangaPageAdapter.failureLog
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -237,7 +240,7 @@ internal class SubsamplingMangaPageAdapter(
         holder.imageView.visibility = View.INVISIBLE
         holder.imageView.clearReaderImage { result ->
             if (result.isFailure) {
-                Log.w(
+                failureLog.warn(
                     READER_ADAPTER_LOG_TAG,
                     "prepared reader image clear failed",
                     result.exceptionOrNull()
@@ -254,7 +257,7 @@ internal class SubsamplingMangaPageAdapter(
         if (!closed) {
             holder.imageView.clearReaderImage { result ->
                 if (result.isFailure) {
-                    Log.w(
+                    failureLog.warn(
                         READER_ADAPTER_LOG_TAG,
                         "recycled prepared reader image clear failed",
                         result.exceptionOrNull()
@@ -337,7 +340,7 @@ internal class SubsamplingMangaPageAdapter(
             holder.imageView.visibility = View.INVISIBLE
             holder.imageView.clearReaderImage { result ->
                 if (result.isFailure) {
-                    Log.w(
+                    failureLog.warn(
                         READER_ADAPTER_LOG_TAG,
                         "trimmed prepared reader image clear failed",
                         result.exceptionOrNull()
@@ -383,7 +386,7 @@ internal class SubsamplingMangaPageAdapter(
         var cacheLeaseCloseStarted = false
         val closeCacheLease = CrashLogManager.readerCleanupAction(context, archiveFile) {
             runCatching { cacheUseLease.close() }
-                .onFailure { Log.w(READER_ADAPTER_LOG_TAG, "prepared reader cache lease close failed", it) }
+                .onFailure { failureLog.warn(READER_ADAPTER_LOG_TAG, "prepared reader cache lease close failed", it) }
         }
 
         fun recordCloseDependency(result: Result<Unit>) {
@@ -414,7 +417,7 @@ internal class SubsamplingMangaPageAdapter(
             imageView.closeReaderImage { result ->
                 activeSubsamplingViews.remove(imageView)
                 if (result.isFailure) {
-                    Log.w(
+                    failureLog.warn(
                         READER_ADAPTER_LOG_TAG,
                         "prepared reader Subsampling decoder close failed; cache lease retained",
                         result.exceptionOrNull()
@@ -437,7 +440,7 @@ internal class SubsamplingMangaPageAdapter(
                     Unit
                 }
                 if (closeResult.isFailure) {
-                    Log.w(READER_ADAPTER_LOG_TAG, "prepared extractor close failed", closeResult.exceptionOrNull())
+                    failureLog.warn(READER_ADAPTER_LOG_TAG, "prepared extractor close failed", closeResult.exceptionOrNull())
                 }
                 onClosed(closeResult)
             },
@@ -478,7 +481,7 @@ internal class SubsamplingMangaPageAdapter(
             }
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
-            Log.w(READER_ADAPTER_LOG_TAG, "prepared extractor close interrupted", interrupted)
+            failureLog.warn(READER_ADAPTER_LOG_TAG, "prepared extractor close interrupted", interrupted)
             false
         }
     }
@@ -729,7 +732,7 @@ internal class SubsamplingMangaPageAdapter(
                 Log.w(READER_ADAPTER_LOG_TAG, "prepared page extraction OOM position=$position")
                 System.gc()
             } else {
-                Log.w(
+                failureLog.warn(
                     READER_ADAPTER_LOG_TAG,
                     "prepared page extraction failed position=$position",
                     throwable

@@ -1,7 +1,10 @@
 package com.example.comiclab.ebook
 
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
+import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.ebook.txt.TxtBookSession
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CancellationException
 import org.junit.Assert.*
@@ -10,7 +13,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -98,6 +103,37 @@ class PreparedEbookDocumentTest {
         }
         assertEquals(1, session.closes)
         assertTrue(File(folder.root, "ebook-documents").listFiles()!!.isEmpty())
+    }
+
+    @Test fun failingSvgDoesNotLogResourceNamesForAnUnidentifiedSource() {
+        val rendered = logSvgFailure(ReaderFailureLog.redacted)
+        assertFalse(rendered.contains("secret-cover"))
+        assertTrue(rendered.contains("java.io.IOException"))
+        assertTrue(rendered.contains("PreparedEbookDocumentTest.kt:"))
+    }
+
+    @Test fun svgFailureHidesDetailsForPrivateBooksAndKeepsThemForOrdinaryBooks() {
+        val context = RuntimeEnvironment.getApplication()
+        val privateDirectory = folder.newFolder("private")
+        val privateBook = File(privateDirectory, "private.epub").apply { writeText("fixture") }
+        val ordinaryBook = folder.newFile("ordinary.epub")
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, privateDirectory))
+
+        assertFalse(logSvgFailure(ReaderFailureLog(context, privateBook)).contains("secret-cover"))
+        val ordinaryLog = logSvgFailure(ReaderFailureLog(context, ordinaryBook))
+        assertTrue(ordinaryLog.contains("Unable to load SVG resource secret-cover"))
+        assertTrue(ordinaryLog.contains("Cannot read secret-cover.svg"))
+    }
+
+    private fun logSvgFailure(failureLog: ReaderFailureLog): String {
+        val session = FakeSession(EbookBook("book", null,
+            listOf(EbookChapter(0, "chapter", "<img src='cover.svg'>", "chapter.xhtml")),
+            listOf(EbookResource("secret-cover", mimeType = "image/svg+xml", path = "cover.svg")))) {
+            throw IOException("Cannot read secret-cover.svg")
+        }
+        PreparedEbookDocument.prepare(session, folder.root, failureLog = failureLog).close()
+        val log = ShadowLog.getLogsForTag("ComicLabEbook").last { it.msg.contains("Unable to load SVG resource") }
+        return log.msg + log.throwable?.stackTraceToString().orEmpty()
     }
 
     @Test fun cancellationWhileLoadingSvgCleansThePartiallyWrittenDocument() {

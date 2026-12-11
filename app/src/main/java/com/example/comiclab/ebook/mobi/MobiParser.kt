@@ -7,12 +7,17 @@ import java.io.RandomAccessFile
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import kotlin.math.min
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.ebook.EbookContentLimits
 import com.example.comiclab.ebook.EbookContentLimitException
 import com.example.comiclab.ebook.checkEbookCancellation
 import java.util.concurrent.CancellationException
 
-class MobiParser(private val limits: EbookContentLimits = EbookContentLimits.forHeap()) {
+class MobiParser internal constructor(
+    private val limits: EbookContentLimits = EbookContentLimits.forHeap(),
+    private val failureLog: ReaderFailureLog
+) {
+    constructor(limits: EbookContentLimits = EbookContentLimits.forHeap()) : this(limits, ReaderFailureLog.redacted)
 
     fun parse(file: File, untitledBookTitle: String = "未命名电子书"): ParsedMobi {
         checkEbookCancellation()
@@ -281,7 +286,7 @@ class MobiParser(private val limits: EbookContentLimits = EbookContentLimits.for
             textLength = textLength,
             trailingDataFlags = trailingDataFlags
         )
-        val kf8Content = Kf8Parser().parse(
+        val kf8Content = Kf8Parser(failureLog).parse(
             rawMarkup = textBytes,
             charset = charset,
             header = headerRecord,

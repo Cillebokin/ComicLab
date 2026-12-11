@@ -10,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
@@ -81,7 +82,8 @@ internal class MangaPageAdapter(
     private val onPageReady: (position: Int) -> Unit,
     private val onPageTap: () -> Unit,
     private val onPageDecoded: (position: Int) -> Unit = {},
-    private val spreadAnchorSourcePosition: Int? = null
+    private val spreadAnchorSourcePosition: Int? = null,
+    private val failureLog: ReaderFailureLog = ReaderFailureLog(context, archiveFile)
 ) : RecyclerView.Adapter<MangaPageAdapter.PageViewHolder>(), ReaderPageAdapterController {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -734,7 +736,7 @@ internal class MangaPageAdapter(
             val opened = runCatching {
                 ComicArchive.openReaderSession(archiveFile, context.cacheDir)
             }.onFailure {
-                Log.w(READER_ADAPTER_LOG_TAG, "could not open an independent PDF decode session", it)
+                failureLog.warn(READER_ADAPTER_LOG_TAG, "could not open an independent PDF decode session", it)
             }.getOrNull() ?: return session
             additionalPdfSession = opened
             PdfReaderDiagnostics.nativePhase("session_ready")
@@ -780,7 +782,7 @@ internal class MangaPageAdapter(
                 sessionsToClose.forEach { decodeSession ->
                     runCatching { decodeSession.close() }
                         .onFailure {
-                            Log.w(READER_ADAPTER_LOG_TAG, "reader session close failed", it)
+                            failureLog.warn(READER_ADAPTER_LOG_TAG, "reader session close failed", it)
                         }
                 }
             },
@@ -803,7 +805,7 @@ internal class MangaPageAdapter(
             }
         } catch (failure: InterruptedException) {
             interrupted = true
-            Log.w(
+            failureLog.warn(
                 READER_ADAPTER_LOG_TAG,
                 "reader session close wait interrupted; continuing to protect the session",
                 failure
@@ -2182,6 +2184,7 @@ internal class MangaPageAdapter(
             pendingBefore = decodeExecutor.queue.size + decodeExecutor.activeCount,
             logPdfTiming = isPdfSource,
             diagnostics = pdfDiagnostics,
+            failureLog = failureLog,
             block = block
         )
         pdfDiagnostics?.queued(task.sequence, position, kind.name, cancelable, decodeExecutor.queue.size)
@@ -2223,7 +2226,7 @@ internal class MangaPageAdapter(
             )
         }
         if (throwable is OutOfMemoryError) {
-            Log.w(
+            failureLog.warn(
                 READER_ADAPTER_LOG_TAG,
                 "decode OOM kind=$kind position=$position target=$target " +
                     "usedHeapKb=$usedHeapKb maxHeapKb=$maxHeapKb",
@@ -2233,7 +2236,7 @@ internal class MangaPageAdapter(
             clearNonProtectedCachesAfterOom()
             System.gc()
         } else {
-            Log.w(
+            failureLog.warn(
                 READER_ADAPTER_LOG_TAG,
                 "decode failed kind=$kind position=$position target=$target " +
                     "usedHeapKb=$usedHeapKb maxHeapKb=$maxHeapKb",
@@ -2933,6 +2936,7 @@ internal class MangaPageAdapter(
         private val pendingBefore: Int,
         private val logPdfTiming: Boolean,
         private val diagnostics: PdfReaderDiagnostics.Session?,
+        private val failureLog: ReaderFailureLog,
         private val block: () -> Unit
     ) : Runnable, Comparable<DecodeTask> {
 
@@ -2964,7 +2968,7 @@ internal class MangaPageAdapter(
                     Log.w(READER_ADAPTER_LOG_TAG, "decode task OOM kind=$kind position=$position")
                     System.gc()
                 } else {
-                    Log.w(
+                    failureLog.warn(
                         READER_ADAPTER_LOG_TAG,
                         "decode task failed kind=$kind position=$position",
                         throwable

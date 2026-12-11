@@ -1,5 +1,6 @@
 package com.example.comiclab.ebook.mobi
 
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import java.io.File
 import java.io.FileInputStream
 import java.io.FilterInputStream
@@ -99,8 +100,11 @@ class MobiBookSession private constructor(
     }
 
     companion object {
-        fun open(file: File, untitledBookTitle: String): MobiBookSession {
-            val parsed = MobiParser().parse(file, untitledBookTitle)
+        fun open(file: File, untitledBookTitle: String): MobiBookSession =
+            open(file, untitledBookTitle, ReaderFailureLog.redacted)
+
+        internal fun open(file: File, untitledBookTitle: String, failureLog: ReaderFailureLog): MobiBookSession {
+            val parsed = MobiParser(failureLog = failureLog).parse(file, untitledBookTitle)
             return MobiBookSession(
                 book = parsed.book,
                 resourceRecords = parsed.resourceRecords,

@@ -283,7 +283,8 @@ class MangaReaderProgressControllerTest {
         assertEquals(0, executor.pendingTaskCount)
         assertEquals(0 to 0, controller.readPositionAndOffset(archive))
         assertTrue(ShadowLog.getLogsForTag("ComicLabReader").any {
-            it.msg == "reader progress enqueue failed" && it.throwable === failure
+            it.msg.startsWith("reader progress enqueue failed\n") &&
+                it.msg.contains("java.lang.IllegalStateException: test enqueue fault")
         })
         assertTrue(archive.renameTo(moved))
         ReaderProgressStore.moveFile(application, archive, moved)

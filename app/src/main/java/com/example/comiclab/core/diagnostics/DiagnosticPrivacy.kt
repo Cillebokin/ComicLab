@@ -101,26 +101,10 @@ internal class DiagnosticPrivacy(context: Context) {
         isPrivate(canonical) || (path != canonical && generateSequence(File(path).parentFile) { it.parentFile }
             .any { PrivacyStore.resolveCanonicalPath(it)?.let(::isPrivate) == true })
 
-    fun throwableText(throwable: Throwable, redactMessages: Boolean): String = buildString {
-        val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
-        val pending = ArrayDeque<Pair<String, Throwable>>()
-        pending.addLast("Throwable: " to throwable)
-        while (pending.isNotEmpty()) {
-            val (prefix, current) = pending.removeLast()
-            if (!seen.add(current)) continue
-            append(prefix).append(current.javaClass.name)
-            if (!redactMessages) current.message?.let { message ->
-                append(": ").append(if (containsPrivatePath(message)) REDACTED else message)
-            }
-            appendLine()
-            current.stackTrace.forEach { frame ->
-                val text = "\tat $frame"
-                if (stackFrame.matches(text)) appendLine(text)
-            }
-            current.cause?.let { pending.addLast("Caused by: " to it) }
-            current.suppressed.reversed().forEach { pending.addLast("Suppressed: " to it) }
+    fun throwableText(throwable: Throwable, redactMessages: Boolean): String =
+        formatThrowable(throwable) { current ->
+            if (redactMessages) null else current.message?.let { if (containsPrivatePath(it)) REDACTED else it }
         }
-    }
 
     fun historicalLog(text: Sequence<String>): String = buildString {
         var crashLog = false
@@ -162,6 +146,27 @@ internal class DiagnosticPrivacy(context: Context) {
     }
 
     companion object {
+        fun redactedThrowableText(throwable: Throwable): String = formatThrowable(throwable) { null }
+
+        private fun formatThrowable(throwable: Throwable, message: (Throwable) -> String?): String = buildString {
+            val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
+            val pending = ArrayDeque<Pair<String, Throwable>>()
+            pending.addLast("Throwable: " to throwable)
+            while (pending.isNotEmpty()) {
+                val (prefix, current) = pending.removeLast()
+                if (!seen.add(current)) continue
+                append(prefix).append(current.javaClass.name)
+                message(current)?.let { append(": ").append(it) }
+                appendLine()
+                current.stackTrace.forEach { frame ->
+                    val text = "\tat $frame"
+                    if (stackFrame.matches(text)) appendLine(text)
+                }
+                current.cause?.let { pending.addLast("Caused by: " to it) }
+                current.suppressed.reversed().forEach { pending.addLast("Suppressed: " to it) }
+            }
+        }
+
         const val REDACTED = "[privacy-redacted]"
         const val READER_STACK_HEADER = "Stack trace: active ordinary reader"
         const val STACK_HEADER = "Stack trace: unverified source"

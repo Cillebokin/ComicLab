@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.annotation.MainThread
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.core.store.PrivacyStore
 import java.io.File
 import java.util.UUID
@@ -18,9 +19,10 @@ internal class ReaderSourcePrivacy(
     private val activity: Activity,
     private val onRevoked: (maySaveLastPosition: Boolean) -> Unit = {}
 ) {
-    private class Source(val file: File, val canonicalPath: String, val epoch: Long?)
+    private class Source(val file: File, val canonicalPath: String, val epoch: Long?, val failureLog: ReaderFailureLog)
 
     @Volatile private var source: Source? = null
+    val failureLog: ReaderFailureLog get() = source?.failureLog ?: ReaderFailureLog.redacted
     @Volatile private var revoked = false
     private var marksListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
     private val lockListener = PrivacySessionManager.Listener { checkAccess() }
@@ -38,7 +40,9 @@ internal class ReaderSourcePrivacy(
             revoke()
             return false
         }
-        source = Source(file, path, epoch)
+        val diagnostics = ReaderFailureLog(activity, file)
+        if (epoch != null) diagnostics.protect()
+        source = Source(file, path, epoch, diagnostics)
         if (epoch != null) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         PrivacySessionManager.addListener(lockListener)
         marksListener = PrivacyStore.registerDirectoryChangeListener(activity) {
@@ -93,6 +97,7 @@ internal class ReaderSourcePrivacy(
 
     private fun revoke() {
         if (revoked) return
+        failureLog.protect()
         revoked = true
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         activity.findViewById<View>(android.R.id.content)?.visibility = View.INVISIBLE

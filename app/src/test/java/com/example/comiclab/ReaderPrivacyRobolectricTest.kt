@@ -15,6 +15,8 @@ import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.ui.privacy.PrivacySessionManager
 import com.example.comiclab.ui.privacy.ReaderSourcePrivacy
 import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
@@ -34,7 +36,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowEnvironment
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -77,6 +81,46 @@ class ReaderPrivacyRobolectricTest {
         }
     }
 
+    @Test fun readerFailureRemainsRedactedAfterLockAndRemovingTheMark() {
+        val archive = writePrivateArchive()
+        val intent = readerIntent(MangaReaderActivity::class.java, archive, enterPrivacySpace())
+        val failure = IOException("open ${archive.path}", IllegalStateException("private-page.png"))
+            .apply { addSuppressed(IOException("private-thumbnail.png")) }
+
+        Robolectric.buildActivity(MangaReaderActivity::class.java, intent).setup().use {
+            PrivacySessionManager.lock()
+            assertTrue(PrivacyStore.removePrivacyDirectory(context, archive.parentFile!!))
+            val safe = logReaderFailure(it.get(), failure)
+            assertFalse(safe.contains(archive.name))
+            assertFalse(safe.contains("private-page.png"))
+            assertFalse(safe.contains("private-thumbnail.png"))
+            assertTrue(safe.contains("Caused by: java.lang.IllegalStateException"))
+            assertTrue(safe.contains("Suppressed: java.io.IOException"))
+            assertTrue(safe.contains("ReaderPrivacyRobolectricTest.kt:"))
+        }
+
+        val ordinaryIntent = readerIntent(MangaReaderActivity::class.java, archive)
+        Robolectric.buildActivity(MangaReaderActivity::class.java, ordinaryIntent).setup().use {
+            assertTrue(logReaderFailure(it.get(), failure).contains(archive.path))
+        }
+    }
+
+    @Test fun revokingAnOrdinaryReaderKeepsItsLateFailuresRedactedAfterUnmarking() {
+        val archive = writePrivateArchive()
+        val directory = archive.parentFile!!
+        assertTrue(PrivacyStore.removePrivacyDirectory(context, directory))
+        val intent = readerIntent(MangaReaderActivity::class.java, archive)
+        Robolectric.buildActivity(MangaReaderActivity::class.java, intent).setup().use {
+            assertTrue(PrivacyStore.addPrivacyDirectory(context, directory))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(it.get().isFinishing)
+            assertTrue(PrivacyStore.removePrivacyDirectory(context, directory))
+            val log = logReaderFailure(it.get(), IOException("failed to load ${archive.path}"))
+            assertFalse(log.contains(archive.name))
+            assertTrue(log.contains("Throwable: java.io.IOException"))
+        }
+    }
+
     @Test fun newSessionRejectsOldIntentEvenAfterUnlock() {
         val source = File(privateFolder(), "restored.txt").apply { writeText("fixture") }
         val oldIntent = readerIntent(EbookPreviewActivity::class.java, source, enterPrivacySpace())
@@ -86,6 +130,37 @@ class ReaderPrivacyRobolectricTest {
         Robolectric.buildActivity(EbookPreviewActivity::class.java, oldIntent).setup().use {
             assertTrue(it.get().isFinishing)
             assertHidden(it.get())
+        }
+    }
+
+    @Test fun kf8FallbackUsesTheReadersPrivacyStatus() {
+        val privateDirectory = privateFolder()
+        val ordinary = File(privateDirectory.parentFile, "ordinary.azw3").apply { writeMalformedKf8Index() }
+        val hidden = File(privateDirectory, "hidden.azw3").apply { writeBytes(ordinary.readBytes()) }
+        fun load(page: Class<out Activity>, worker: String, file: File, epoch: Long? = null): ShadowLog.LogItem {
+            ShadowLog.clear()
+            val intent = readerIntent(page, file, epoch)
+            Robolectric.buildActivity(page, intent).setup().use {
+                awaitWorker(ReflectionHelpers.getField<ExecutorService>(it.get(), worker))
+                return ShadowLog.getLogsForTag("ComicLabKf8").last()
+            }
+        }
+        for ((page, worker) in listOf(
+            EbookPreviewActivity::class.java to "previewExecutor",
+            EbookReaderActivity::class.java to "loadExecutor"
+        )) {
+            val ordinaryLog = load(page, worker, ordinary)
+            assertTrue(ordinaryLog.msg.contains("RECONSTRUCTION_FAILED"))
+            val ordinaryMessage = Regex("IndexOutOfBoundsException: ([^\\r\\n]+)")
+                .find(ordinaryLog.msg)?.groupValues?.get(1)
+            assertFalse(ordinaryMessage.isNullOrBlank())
+
+            val privateLog = load(page, worker, hidden, enterPrivacySpace())
+            assertTrue(privateLog.msg.contains("RECONSTRUCTION_FAILED"))
+            assertNull(privateLog.throwable)
+            assertTrue(privateLog.msg.contains("IndexOutOfBoundsException"))
+            assertFalse(privateLog.msg.contains(checkNotNull(ordinaryMessage)))
+            resetSession()
         }
     }
 
@@ -255,6 +330,41 @@ class ReaderPrivacyRobolectricTest {
         }
     }
 
+    private fun File.writeMalformedKf8Index() {
+        val text = "<html><body>Readable fallback</body></html>".toByteArray()
+        val header = ByteBuffer.allocate(280).apply {
+            putShort(0, 1)
+            putInt(4, text.size)
+            putShort(8, 1)
+            "MOBI".toByteArray().copyInto(array(), 16)
+            putInt(20, 264)
+            putInt(28, 65001)
+            putInt(36, 8)
+            putInt(108, -1)
+            putInt(252, 2) // Skeleton index is the last record, with no following entry record.
+        }.array()
+        val index = ByteBuffer.allocate(128).apply {
+            "INDX".toByteArray().copyInto(array())
+            putInt(4, 0x54)
+            putInt(24, 1)
+            "TAGX".toByteArray().copyInto(array(), 0x54)
+            putInt(0x58, 16)
+            putInt(0x5C, 1)
+            byteArrayOf(1, 1, 1, 0).copyInto(array(), 0x60)
+        }.array()
+        val records = listOf(header, text, index)
+        val tableEnd = 78 + records.size * 8
+        val book = ByteBuffer.allocate(tableEnd + records.sumOf(ByteArray::size))
+        book.putShort(76, records.size.toShort())
+        var offset = tableEnd
+        records.forEachIndexed { indexNumber, record ->
+            book.putInt(78 + indexNumber * 8, offset)
+            record.copyInto(book.array(), offset)
+            offset += record.size
+        }
+        writeBytes(book.array())
+    }
+
     private fun enterPrivacySpace(): Long {
         assertTrue(PrivacySessionManager.enterPrivacySpace(
             Environment.getExternalStorageDirectory().path, PrivacySessionManager.sessionEpoch
@@ -273,6 +383,13 @@ class ReaderPrivacyRobolectricTest {
 
     private fun isSecure(activity: Activity) =
         activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+
+    private fun logReaderFailure(activity: MangaReaderActivity, failure: IOException): String {
+        val fail: () -> Unit = { throw failure }
+        ReflectionHelpers.callInstanceMethod<Unit>(activity, "runReaderLoadBlock", from(Function0::class.java, fail))
+        val log = ShadowLog.getLogsForTag("ComicLabReader").last { it.msg.contains("reader load task failed") }
+        return log.msg + log.throwable?.stackTraceToString().orEmpty()
+    }
 
     private fun assertHidden(activity: Activity) {
         assertTrue(isSecure(activity))

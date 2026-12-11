@@ -114,7 +114,7 @@ class EbookPreviewActivity : AppCompatActivity() {
                 if (!sourcePrivacy.canRead()) return@execute
                 val result = runCatching {
                     prepareEbookPreview(
-                        EbookSessionFactory.open(file, untitledBookTitle, untitledChapterTitle),
+                        EbookSessionFactory.open(file, untitledBookTitle, untitledChapterTitle, sourcePrivacy.failureLog),
                         coverMaxDimension
                     )
                 }

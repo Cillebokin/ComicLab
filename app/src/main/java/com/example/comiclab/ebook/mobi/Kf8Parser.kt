@@ -1,6 +1,6 @@
 package com.example.comiclab.ebook.mobi
 
-import android.util.Log
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.ebook.checkEbookCancellation
 import java.util.concurrent.CancellationException
 import com.example.comiclab.ebook.EbookContentLimits
@@ -32,13 +32,14 @@ enum class Kf8FallbackReason {
 
 private const val KF8_LOG_TAG = "ComicLabKf8"
 
-private fun logKf8Fallback(message: String, throwable: Throwable?) {
-    Log.w(KF8_LOG_TAG, message, throwable)
+private fun ReaderFailureLog.logKf8Fallback(message: String, throwable: Throwable?) {
+    warn(KF8_LOG_TAG, message, throwable)
 }
 
 class Kf8Parser(
-    private val warn: (message: String, throwable: Throwable?) -> Unit = ::logKf8Fallback
+    private val warn: (message: String, throwable: Throwable?) -> Unit = ReaderFailureLog.redacted::logKf8Fallback
 ) {
+    internal constructor(failureLog: ReaderFailureLog) : this(failureLog::logKf8Fallback)
 
     private val limits = EbookContentLimits.forHeap()
 

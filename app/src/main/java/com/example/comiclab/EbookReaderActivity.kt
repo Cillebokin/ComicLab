@@ -526,13 +526,14 @@ class EbookReaderActivity : AppCompatActivity() {
         tvStatus.text = getString(R.string.ebook_loading)
         tvStatus.visibility = android.view.View.VISIBLE
 
+        val failureLog = sourcePrivacy.failureLog
         runCatching {
             loadExecutor.execute {
                 if (!sourcePrivacy.canRead()) return@execute
                 val result = runCatching {
                     PreparedEbookDocument.prepare(
-                        EbookSessionFactory.open(file, untitledBookTitle, untitledChapterTitle),
-                        cacheDir, style
+                        EbookSessionFactory.open(file, untitledBookTitle, untitledChapterTitle, failureLog),
+                        cacheDir, style, failureLog = failureLog
                     )
                 }
                 if (destroyed || generation != loadGeneration || !sourcePrivacy.canRead()) {
