@@ -5,10 +5,13 @@ import android.util.Log
 import com.example.comiclab.core.store.PrivacyStore
 import java.io.File
 
-/** Keeps a reader's error details private even when its background work outlives the session. */
-internal class ReaderFailureLog(context: Context?, private val source: File?) {
+/** Keeps source details private even when reader or export work outlives its screen. */
+internal class ReaderFailureLog(
+    context: Context?,
+    private val source: File?,
+    private val sourcePath: String? = source?.let(PrivacyStore::resolveCanonicalPath)
+) {
     private val app = context?.applicationContext
-    private val sourcePath = source?.let(PrivacyStore::resolveCanonicalPath)
     @Volatile private var redact = !isOrdinarySource()
 
     fun warn(tag: String, summary: String, failure: Throwable?, ordinaryDetail: String? = null) =

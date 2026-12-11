@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.example.comiclab.R
 import com.example.comiclab.core.archive.ComicConversionTarget
 import com.example.comiclab.core.archive.ComicFormatConverter
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.core.reader.ExportDocumentJournal
 import com.example.comiclab.core.reader.ReaderDerivationPrivacy
 import com.example.comiclab.core.reader.enhance.EnhancementRuntime
@@ -94,6 +95,7 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
         cancelled.set(false)
         state.value = ComicFormatConversionState(percent = 0)
 
+        val failureLog = ReaderFailureLog(app, source, sourcePath)
         EnhancementRuntime.io.execute {
             var workDirectory: File? = null
             var success = false
@@ -114,6 +116,8 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
                 }
                 checkCurrent()
                 state.postValue(ComicFormatConversionState(percent = 95, saving = true))
+                // Document-provider errors can contain destination paths or filenames.
+                failureLog.protect()
                 pending.openOutput().use { stream ->
                     writing = true
                     output.inputStream().buffered().use { input ->
@@ -143,11 +147,11 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
             } catch (_: CancellationException) {
                 state.postValue(ComicFormatConversionState(cancelled = true))
             } catch (failure: OutOfMemoryError) {
-                postFailure("Conversion ran out of memory", failure)
+                postFailure(failureLog, "Conversion ran out of memory", failure)
             } catch (failure: LinkageError) {
-                postFailure("Conversion runtime is unavailable", failure)
+                postFailure(failureLog, "Conversion runtime is unavailable", failure)
             } catch (failure: Exception) {
-                postFailure("Conversion failed", failure)
+                postFailure(failureLog, "Conversion failed", failure)
             } finally {
                 if (!success) {
                     if (!writing && !ReaderDerivationPrivacy.allows(app, source, sourcePath)) pending.abandonIfEmpty()
@@ -160,8 +164,8 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
         }
     }
 
-    private fun postFailure(message: String, failure: Throwable) {
-        android.util.Log.e("ComicFormatConversion", message, failure)
+    private fun postFailure(failureLog: ReaderFailureLog, message: String, failure: Throwable) {
+        failureLog.error("ComicFormatConversion", message, failure)
         state.postValue(
             if (cancelled.get()) ComicFormatConversionState(cancelled = true)
             else ComicFormatConversionState(failed = true)

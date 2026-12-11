@@ -9,6 +9,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import com.example.comiclab.core.archive.cache.PreparedReaderCacheLeaseRegistry
+import com.example.comiclab.core.reader.enhance.EnhancementRuntime
 import com.example.comiclab.core.store.EbookProgressStore
 import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.ebook.EbookProgress
@@ -17,6 +18,7 @@ import com.example.comiclab.ui.privacy.ReaderSourcePrivacy
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
@@ -119,6 +121,44 @@ class ReaderPrivacyRobolectricTest {
             assertFalse(log.contains(archive.name))
             assertTrue(log.contains("Throwable: java.io.IOException"))
         }
+    }
+
+    @Test fun revokedPageEnhancementKeepsItsLateFailureRedactedAfterUnmarking() {
+        val archive = writePrivateArchive()
+        val directory = archive.parentFile!!
+        assertTrue(PrivacyStore.removePrivacyDirectory(context, directory))
+        val openingPage = CountDownLatch(1)
+        val releasePage = CountDownLatch(1)
+        val pausedSource = object : File(archive.path) {
+            override fun isFile(): Boolean {
+                if (Thread.currentThread().name != "page-enhancement") return super.isFile()
+                openingPage.countDown()
+                check(releasePage.await(10, TimeUnit.SECONDS))
+                throw IOException("Cannot open ${archive.path}")
+            }
+        }
+        Robolectric.buildActivity(MangaReaderActivity::class.java, readerIntent(MangaReaderActivity::class.java, archive))
+            .setup().use { controller ->
+                val activity = controller.get()
+                awaitWorker(ReflectionHelpers.getField(activity, "readerLoadExecutor"))
+                ReflectionHelpers.setField(activity, "archiveFile", pausedSource)
+                try {
+                    assertTrue(activity.findViewById<View>(R.id.btnReaderEnhance).performClick())
+                    assertTrue(openingPage.await(5, TimeUnit.SECONDS))
+                    assertTrue(PrivacyStore.addPrivacyDirectory(context, directory))
+                    val privacy = ReflectionHelpers.getField<ReaderSourcePrivacy>(activity, "sourcePrivacy")
+                    assertFalse(privacy.checkAccess())
+                    assertNull(ReflectionHelpers.getField<Any>(activity, "pageEnhancementDialog"))
+                    assertTrue(PrivacyStore.removePrivacyDirectory(context, directory))
+                } finally {
+                    releasePage.countDown()
+                    awaitWorker(EnhancementRuntime.worker)
+                }
+                val log = ShadowLog.getLogsForTag("PageEnhancement").single()
+                val text = log.msg + log.throwable?.stackTraceToString().orEmpty()
+                assertTrue(text, text.contains("java.io.IOException"))
+                assertFalse(text, text.contains(archive.name))
+            }
     }
 
     @Test fun newSessionRejectsOldIntentEvenAfterUnlock() {

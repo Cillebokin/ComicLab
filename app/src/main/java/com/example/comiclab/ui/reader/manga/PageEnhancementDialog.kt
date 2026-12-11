@@ -20,6 +20,7 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import com.example.comiclab.AppSettings
 import com.example.comiclab.ComicArchive
 import com.example.comiclab.R
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.core.reader.enhance.PageSuperResolution
 import com.example.comiclab.core.reader.enhance.EnhancementRuntime
 import com.example.comiclab.ui.reader.enhance.EnhancementExportActivity
@@ -36,6 +37,7 @@ internal class PageEnhancementDialog private constructor(
     private val sourcePath: String,
     private val entry: String,
     private val pageNumber: Int,
+    private val failureLog: ReaderFailureLog,
     private val onClosed: () -> Unit
 ) {
     private val scale = AppSettings.getEnhancementScale(activity)
@@ -156,13 +158,13 @@ internal class PageEnhancementDialog private constructor(
             } catch (_: CancellationException) {
                 main.post { if (!dismissed) close() }
             } catch (failure: Exception) {
-                android.util.Log.e("PageEnhancement", "Single-page enhancement failed", failure)
+                failureLog.error("PageEnhancement", "Single-page enhancement failed", failure)
                 main.post { if (!dismissed) showFailure() }
             } catch (failure: LinkageError) {
-                android.util.Log.e("PageEnhancement", "Native enhancement unavailable", failure)
+                failureLog.error("PageEnhancement", "Native enhancement unavailable", failure)
                 main.post { if (!dismissed) showFailure() }
             } catch (failure: OutOfMemoryError) {
-                android.util.Log.e("PageEnhancement", "Enhancement memory exhausted", failure)
+                failureLog.error("PageEnhancement", "Enhancement memory exhausted", failure)
                 main.post { if (!dismissed) showFailure() }
             } finally {
                 main.post {
@@ -285,6 +287,7 @@ internal class PageEnhancementDialog private constructor(
 
     companion object {
         fun open(activity: Activity, archive: File, entry: String, pageNumber: Int,
+            readerFailureLog: ReaderFailureLog? = null,
             onClosed: () -> Unit): PageEnhancementDialog? {
             val sourcePath = ReaderDerivationPrivacy.ordinaryPath(activity, archive) ?: return null
             if (archive.extension.equals("pdf", true)) {
@@ -295,7 +298,9 @@ internal class PageEnhancementDialog private constructor(
                 Toast.makeText(activity, R.string.reader_enhance_busy, Toast.LENGTH_SHORT).show()
                 return null
             }
-            return PageEnhancementDialog(activity, archive, sourcePath, entry, pageNumber, onClosed).also { it.show() }
+            val failureLog = readerFailureLog ?: ReaderFailureLog(activity, archive, sourcePath)
+            return PageEnhancementDialog(activity, archive, sourcePath, entry, pageNumber, failureLog, onClosed)
+                .also { it.show() }
         }
     }
 }

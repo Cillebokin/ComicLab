@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import com.example.comiclab.R
+import com.example.comiclab.core.diagnostics.ReaderFailureLog
 import com.example.comiclab.core.reader.ExportDocumentJournal
 import com.example.comiclab.core.reader.ReaderDerivationPrivacy
 import com.example.comiclab.core.reader.enhance.ArchiveSuperResolution
@@ -56,6 +57,7 @@ internal class EnhancementExportViewModel(application: Application) : AndroidVie
             return
         }
         state.value = EnhancementExportState(percent = 0)
+        val failureLog = ReaderFailureLog(app, original, sourcePath)
         val executor = if (book) EnhancementRuntime.worker else EnhancementRuntime.io
         executor.execute {
             var directory: File? = null
@@ -79,6 +81,8 @@ internal class EnhancementExportViewModel(application: Application) : AndroidVie
                     }
                 } else source
                 checkCurrent()
+                // Document-provider errors can contain destination paths or filenames.
+                failureLog.protect()
                 pending.openOutput().use { output ->
                     writing = true
                     result.inputStream().buffered().use { input ->
@@ -105,13 +109,13 @@ internal class EnhancementExportViewModel(application: Application) : AndroidVie
             } catch (_: CancellationException) {
                 state.postValue(EnhancementExportState(cancelled = true))
             } catch (failure: Exception) {
-                android.util.Log.e("EnhancementExport", "Export failed", failure)
+                failureLog.error("EnhancementExport", "Export failed", failure)
                 state.postValue(EnhancementExportState(failed = true))
             } catch (failure: LinkageError) {
-                android.util.Log.e("EnhancementExport", "Native runtime unavailable", failure)
+                failureLog.error("EnhancementExport", "Native runtime unavailable", failure)
                 state.postValue(EnhancementExportState(failed = true))
             } catch (failure: OutOfMemoryError) {
-                android.util.Log.e("EnhancementExport", "Export memory exhausted", failure)
+                failureLog.error("EnhancementExport", "Export memory exhausted", failure)
                 state.postValue(EnhancementExportState(failed = true))
             } finally {
                 if (!success) {

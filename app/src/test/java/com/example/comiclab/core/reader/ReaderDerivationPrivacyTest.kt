@@ -18,13 +18,16 @@ import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.ui.reader.conversion.ComicFormatConversionViewModel
 import com.example.comiclab.ui.reader.enhance.EnhancementExportViewModel
 import com.example.comiclab.ui.reader.enhance.EnhancementExportActivity
+import com.example.comiclab.ui.reader.manga.PageEnhancementDialog
 import com.example.comiclab.ui.privacy.PrivacySessionManager
 import com.example.comiclab.ui.reader.translation.ArchiveTranslationExportViewModel
 import com.example.comiclab.ui.reader.translation.PageTranslationActivity
 import androidx.lifecycle.ViewModelProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CancellationException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,6 +47,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -136,6 +140,134 @@ class ReaderDerivationPrivacyTest {
 
     @Test fun ordinaryImagePickerResultKeepsExistingExportBehavior() {
         verifyImagePickerResult(markSourcePrivate = false)
+    }
+
+    @Test fun conversionFailureRedactsSourceMarkedDuringWork() = verifyConversionFailureLog(markSourcePrivate = true)
+
+    @Test fun ordinaryConversionFailureRetainsExceptionDetails() = verifyConversionFailureLog(markSourcePrivate = false)
+
+    @Test fun archiveEnhancementFailureRedactsSourceMarkedDuringWork() {
+        val app = RuntimeEnvironment.getApplication()
+        val source = archiveFailingWhenOpened(markSourcePrivate = true, ::LinkageError)
+        val model = EnhancementExportViewModel(app)
+        model.start(source, Uri.parse("content://derivation-log.fixture/document/book"), book = true)
+        awaitWorker(EnhancementRuntime.worker)
+
+        assertTrue(model.state.value?.failed == true)
+        assertFailureLog("EnhancementExport", source, "java.lang.LinkageError", redacted = true)
+    }
+
+    @Test fun pageEnhancementFailureRedactsSourceMarkedDuringWork() {
+        val source = archiveFailingWhenOpened(markSourcePrivate = true, ::OutOfMemoryError)
+        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
+            val dialog = checkNotNull(PageEnhancementDialog.open(controller.get(), source, "page.png", 1) {})
+            try {
+                awaitWorker(EnhancementRuntime.worker)
+                assertFailureLog("PageEnhancement", source, "java.lang.OutOfMemoryError", redacted = true)
+            } finally {
+                dialog.close()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+    }
+
+    @Test fun enhancedImageExportFailureRedactsTheOriginalArchivePath() {
+        val app = RuntimeEnvironment.getApplication()
+        val source = File(storage.newFolder("private shelf"), "private comic.cbz").apply { writeText("fixture") }
+        val image = storage.newFile("staged-image.png").apply { writeText("fixture") }
+        val destination = Uri.parse("content://derivation-log.fixture/document/image")
+        shadowOf(app.contentResolver).registerOutputStreamSupplier(destination) {
+            check(PrivacyStore.addPrivacyDirectory(app, source.parentFile!!))
+            throw IllegalStateException("Cannot export ${source.path}")
+        }
+        val model = EnhancementExportViewModel(app).apply { ownImage(image) }
+        model.start(image, destination, book = false, original = source)
+        awaitWorker(EnhancementRuntime.io)
+
+        assertTrue(model.state.value?.failed == true)
+        assertFalse(image.exists())
+        assertFailureLog("EnhancementExport", source, "java.lang.IllegalStateException", redacted = true)
+    }
+
+    @Test fun ordinaryImageExportRedactsThePrivateDestinationWhenOpeningFails() {
+        val app = RuntimeEnvironment.getApplication()
+        val source = storage.newFile("ordinary.cbz")
+        val image = storage.newFile("enhanced.png")
+        val target = File(storage.newFolder("private destination"), "private image.png")
+        assertTrue(PrivacyStore.addPrivacyDirectory(app, target.parentFile!!))
+        val destination = Uri.parse("content://derivation-log.fixture/document/private-image")
+        shadowOf(app.contentResolver).registerOutputStreamSupplier(destination) {
+            throw IOException("Could not open ${target.path}")
+        }
+        val model = EnhancementExportViewModel(app)
+        model.start(image, destination, book = false, original = source)
+        awaitWorker(EnhancementRuntime.io)
+
+        assertTrue(model.state.value?.failed == true)
+        assertFailureLog("EnhancementExport", target, "java.io.IOException", redacted = true)
+    }
+
+    @Test fun ordinaryImageExportRedactsThePrivateDestinationWhenClosingFails() {
+        val app = RuntimeEnvironment.getApplication()
+        val source = storage.newFile("ordinary.cbz")
+        val image = storage.newFile("enhanced.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val target = File(storage.newFolder("private destination"), "private image.png")
+        assertTrue(PrivacyStore.addPrivacyDirectory(app, target.parentFile!!))
+        val destination = Uri.parse("content://derivation-log.fixture/document/private-image")
+        val output = object : ByteArrayOutputStream() {
+            override fun close() { throw IOException("Could not finish ${target.name}") }
+        }
+        shadowOf(app.contentResolver).registerOutputStreamSupplier(destination) { output }
+        val model = EnhancementExportViewModel(app)
+        model.start(image, destination, book = false, original = source)
+        awaitWorker(EnhancementRuntime.io)
+
+        assertArrayEquals(image.readBytes(), output.toByteArray())
+        assertTrue(model.state.value?.failed == true)
+        assertFailureLog("EnhancementExport", target, "java.io.IOException", redacted = true)
+    }
+
+    private fun verifyConversionFailureLog(markSourcePrivate: Boolean) {
+        val app = RuntimeEnvironment.getApplication()
+        val source = archiveFailingWhenOpened(markSourcePrivate, ::IOException)
+        val model = ComicFormatConversionViewModel(app)
+        model.start(source, Uri.parse("content://derivation-log.fixture/document/conversion"), ComicConversionTarget.PDF)
+        awaitWorker(EnhancementRuntime.io)
+
+        assertTrue(model.state.value?.failed == true)
+        assertFailureLog("ComicFormatConversion", source, "java.io.IOException", redacted = markSourcePrivate)
+    }
+
+    private fun archiveFailingWhenOpened(markSourcePrivate: Boolean, failure: (String) -> Throwable): File {
+        val shelf = storage.newFolder("fixture shelf")
+        val archive = File(shelf, "fixture comic.cbz").apply { writeText("fixture") }
+        return object : File(archive.path) {
+            override fun isFile(): Boolean {
+                // Derivation access checks stat the plain canonical File. This runs when the worker opens the archive.
+                if (markSourcePrivate) check(PrivacyStore.addPrivacyDirectory(RuntimeEnvironment.getApplication(), shelf))
+                throw failure("Cannot open ${archive.path}")
+            }
+        }
+    }
+
+    private fun awaitWorker(executor: ExecutorService) {
+        executor.submit {}.get(5, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun assertFailureLog(tag: String, source: File, exceptionType: String, redacted: Boolean) {
+        val messages = failureLogText(tag)
+        assertTrue(messages, messages.contains(exceptionType))
+        if (redacted) {
+            assertFalse(messages, messages.contains(source.name))
+            assertFalse(messages, messages.contains(source.parentFile!!.name))
+        } else {
+            assertTrue(messages, messages.contains(source.path))
+        }
+    }
+
+    private fun failureLogText(tag: String): String = ShadowLog.getLogsForTag(tag).joinToString("\n") {
+        "${it.msg}\n${it.throwable?.stackTraceToString().orEmpty()}"
     }
 
     private fun verifyImagePickerResult(markSourcePrivate: Boolean) {

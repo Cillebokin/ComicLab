@@ -710,7 +710,7 @@ class MangaReaderActivity : AppCompatActivity() {
             ) return@setOnClickListener
             val position = currentReaderPosition.coerceIn(imageEntries.indices)
             pageEnhancementDialog = PageEnhancementDialog.open(
-                this, archive, imageEntries[position], position + 1
+                this, archive, imageEntries[position], position + 1, readerFailureLog = failureLog
             ) {
                 pageEnhancementDialog = null
                 if (!destroyed) showReaderControlsTemporarily()
