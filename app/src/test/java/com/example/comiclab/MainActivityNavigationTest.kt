@@ -1,5 +1,6 @@
 package com.example.comiclab
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Environment
@@ -36,6 +37,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowEnvironment
 import org.robolectric.util.ReflectionHelpers
 
@@ -212,6 +214,55 @@ class MainActivityNavigationTest {
             assertEquals(before, displayedFiles(list))
             assertEquals(ordinary.path, path.text.toString())
         } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test
+    fun privateSidePanelsAndTheirClearConfirmationsUseSecureWindowsAndCloseOnLock() {
+        val root = temporaryFolder.newFolder("storage")
+        val hidden = File(root, "private shelf").apply { check(mkdir()) }
+        val book = File(hidden, "private book.cbz").apply { writeText("fixture") }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, hidden))
+        FavoritePathStore.record(context, hidden)
+        FavoriteComicStore.record(context, book)
+        ReadingHistoryStore.record(context, book)
+        assertTrue(context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+            .putString("current_path", root.path).putBoolean("storage_permission_prompted", true).commit())
+
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            awaitDirectoryLoad(activity)
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectoryLoad(activity)
+            val buttons = listOf(
+                R.id.btnReadingHistory to R.id.btnClearReadingHistory,
+                R.id.btnFavoriteComics to R.id.btnClearFavoriteComics,
+                R.id.btnFavoritePaths to R.id.btnClearFavoritePaths
+            )
+            for ((button, clear) in buttons) {
+                assertTrue(activity.findViewById<View>(button).performClick())
+                val latest = ShadowDialog.getLatestDialog()
+                assertTrue("Private sidebar must have its own secure window", latest?.isShowing == true)
+                val panel = checkNotNull(latest)
+                assertTrue(checkNotNull(panel.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+                assertTrue(panel.findViewById<View>(clear).performClick())
+                val confirmation = ShadowDialog.getLatestDialog() as AlertDialog
+                assertTrue(confirmation.isShowing)
+                assertTrue(checkNotNull(confirmation.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+
+                if (button == R.id.btnFavoritePaths) {
+                    PrivacySessionManager.lock()
+                    assertFalse(confirmation.isShowing)
+                    assertFalse(panel.isShowing)
+                } else {
+                    assertTrue(confirmation.getButton(AlertDialog.BUTTON_NEGATIVE).performClick())
+                    shadowOf(Looper.getMainLooper()).idle()
+                    assertFalse(confirmation.isShowing)
+                    assertTrue(panel.isShowing)
+                }
+            }
+        }
     }
 
     @Test

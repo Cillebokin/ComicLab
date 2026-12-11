@@ -1,10 +1,14 @@
 package com.example.comiclab.ui.browser.panels
 
 import android.app.AlertDialog
+import android.app.Dialog
+import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
 import android.widget.ImageButton
 import android.widget.PopupWindow
 import android.widget.TextView
@@ -17,14 +21,14 @@ import com.example.comiclab.core.store.FavoritePathStore
 import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.ui.browser.dpToPx
 import com.example.comiclab.ui.common.InsetDividerItemDecoration
-import com.example.comiclab.ui.common.showRounded
+import com.example.comiclab.ui.common.createRounded
 import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import com.example.comiclab.ui.privacy.PrivacySessionManager
 import java.io.File
 
 /**
  * Owns the three right-side panels (reading history, favourite paths, favourite comics)
- * and the scrim behind them. Moved out of MainActivity without behaviour change.
+ * and the scrim behind them.
  */
 internal class SidePanelController(
     private val activity: AppCompatActivity,
@@ -43,6 +47,7 @@ internal class SidePanelController(
     private var favoriteComicAdapter: FavoriteComicAdapter? = null
     private var favoritePathsPopupWindow: PopupWindow? = null
     private var favoritePathAdapter: FavoritePathAdapter? = null
+    private var protectedPanel: ProtectedPanel? = null
     private var isReadingHistoryScrimFadingOut = false
     private var clearConfirmation: AlertDialog? = null
 
@@ -64,13 +69,13 @@ internal class SidePanelController(
             items = historyItems,
             onItemClick = { item ->
                 if (isAuthorized(epoch, item.file)) {
-                    dismissReadingHistoryPanel()
+                    dismissSidePanels()
                     onOpenMangaPreview(item.file)
                 }
             },
             onJumpToPath = { item ->
                 if (isAuthorized(epoch, item.file)) {
-                    dismissReadingHistoryPanel()
+                    dismissSidePanels()
                     onJumpToDirectory(item.file.absolutePath)
                 }
             },
@@ -92,7 +97,7 @@ internal class SidePanelController(
         listReadingHistory.visibility = if (historyItems.isEmpty()) View.GONE else View.VISIBLE
         tvReadingHistoryEmpty.visibility = if (historyItems.isEmpty()) View.VISIBLE else View.GONE
         btnClearReadingHistory.setOnClickListener {
-            clearConfirmation = AlertDialog.Builder(activity)
+            AlertDialog.Builder(activity)
                 .setTitle(R.string.clear_reading_history_title)
                 .setMessage(R.string.clear_reading_history_message)
                 .setPositiveButton(R.string.yes) { _, _ ->
@@ -103,31 +108,19 @@ internal class SidePanelController(
                     }
                 }
                 .setNegativeButton(R.string.no, null)
-                .showRounded()
+                .showClearConfirmation(epoch)
         }
 
         dismissSidePanels()
         showReadingHistoryScrim()
         readingHistoryAdapter = historyAdapter
-        readingHistoryPopupWindow = PopupWindow(
-            content,
-            panelWidth,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            true
-        ).apply {
-            isOutsideTouchable = true
-            setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-            animationStyle = R.style.Animation_ComicLab_ReadingHistoryPanel
-            elevation = activity.dpToPx(READING_HISTORY_PANEL_ELEVATION_DP).toFloat()
-            setOnDismissListener {
-                historyAdapter.close()
-                if (readingHistoryAdapter === historyAdapter) {
-                    readingHistoryAdapter = null
-                    readingHistoryPopupWindow = null
-                    hideReadingHistoryScrim()
-                }
+        readingHistoryPopupWindow = showPanel(rootView, content, panelWidth) {
+            historyAdapter.close()
+            if (readingHistoryAdapter === historyAdapter) {
+                readingHistoryAdapter = null
+                readingHistoryPopupWindow = null
+                hideReadingHistoryScrim()
             }
-            showAtLocation(rootView, Gravity.END or Gravity.TOP, 0, 0)
         }
     }
 
@@ -149,7 +142,7 @@ internal class SidePanelController(
             items = favoriteItems,
             onItemClick = { item ->
                 if (epoch == PrivacySessionManager.sessionEpoch && PrivacyAccessGuard.canAccessPath(activity, item.directory.path)) {
-                    dismissFavoritePathsPanel()
+                    dismissSidePanels()
                     onNavigateToDirectory(item.directory.absolutePath)
                 }
             },
@@ -166,7 +159,7 @@ internal class SidePanelController(
         listFavoritePaths.visibility = if (favoriteItems.isEmpty()) View.GONE else View.VISIBLE
         tvFavoritePathsEmpty.visibility = if (favoriteItems.isEmpty()) View.VISIBLE else View.GONE
         btnClearFavoritePaths.setOnClickListener {
-            clearConfirmation = AlertDialog.Builder(activity)
+            AlertDialog.Builder(activity)
                 .setTitle(R.string.clear_favorite_paths_title)
                 .setMessage(R.string.clear_favorite_paths_message)
                 .setPositiveButton(R.string.yes) { _, _ ->
@@ -179,32 +172,20 @@ internal class SidePanelController(
                     }
                 }
                 .setNegativeButton(R.string.no, null)
-                .showRounded()
+                .showClearConfirmation(epoch)
         }
 
         dismissSidePanels()
         showReadingHistoryScrim()
         favoritePathAdapter = adapter
-        favoritePathsPopupWindow = PopupWindow(
-            content,
-            panelWidth,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            true
-        ).apply {
-            isOutsideTouchable = true
-            setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-            animationStyle = R.style.Animation_ComicLab_ReadingHistoryPanel
-            elevation = activity.dpToPx(READING_HISTORY_PANEL_ELEVATION_DP).toFloat()
-            setOnDismissListener {
-                adapter.close()
-                if (favoritePathAdapter === adapter) {
-                    favoritePathAdapter = null
-                    favoritePathsPopupWindow = null
-                    hideReadingHistoryScrim()
-                    onListChanged()
-                }
+        favoritePathsPopupWindow = showPanel(rootView, content, panelWidth) {
+            adapter.close()
+            if (favoritePathAdapter === adapter) {
+                favoritePathAdapter = null
+                favoritePathsPopupWindow = null
+                hideReadingHistoryScrim()
+                onListChanged()
             }
-            showAtLocation(rootView, Gravity.END or Gravity.TOP, 0, 0)
         }
     }
 
@@ -226,13 +207,13 @@ internal class SidePanelController(
             items = favoriteItems,
             onItemClick = { item ->
                 if (isAuthorized(epoch, item.file)) {
-                    dismissFavoriteComicsPanel()
+                    dismissSidePanels()
                     onOpenMangaPreview(item.file)
                 }
             },
             onJumpToPath = { item ->
                 if (isAuthorized(epoch, item.file)) {
-                    dismissFavoriteComicsPanel()
+                    dismissSidePanels()
                     onJumpToDirectory(item.file.absolutePath)
                 }
             },
@@ -249,7 +230,7 @@ internal class SidePanelController(
         listFavoriteComics.visibility = if (favoriteItems.isEmpty()) View.GONE else View.VISIBLE
         tvFavoriteComicsEmpty.visibility = if (favoriteItems.isEmpty()) View.VISIBLE else View.GONE
         btnClearFavoriteComics.setOnClickListener {
-            clearConfirmation = AlertDialog.Builder(activity)
+            AlertDialog.Builder(activity)
                 .setTitle(R.string.clear_favorite_comics_title)
                 .setMessage(R.string.clear_favorite_comics_message)
                 .setPositiveButton(R.string.yes) { _, _ ->
@@ -261,38 +242,82 @@ internal class SidePanelController(
                     }
                 }
                 .setNegativeButton(R.string.no, null)
-                .showRounded()
+                .showClearConfirmation(epoch)
         }
 
         dismissSidePanels()
         showReadingHistoryScrim()
         favoriteComicAdapter = adapter
-        favoriteComicsPopupWindow = PopupWindow(
-            content,
-            panelWidth,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            true
-        ).apply {
-            isOutsideTouchable = true
-            setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-            animationStyle = R.style.Animation_ComicLab_ReadingHistoryPanel
-            elevation = activity.dpToPx(READING_HISTORY_PANEL_ELEVATION_DP).toFloat()
-            setOnDismissListener {
-                adapter.close()
-                if (favoriteComicAdapter === adapter) {
-                    favoriteComicAdapter = null
-                    favoriteComicsPopupWindow = null
-                    hideReadingHistoryScrim()
-                    onListChanged()
-                }
+        favoriteComicsPopupWindow = showPanel(rootView, content, panelWidth) {
+            adapter.close()
+            if (favoriteComicAdapter === adapter) {
+                favoriteComicAdapter = null
+                favoriteComicsPopupWindow = null
+                hideReadingHistoryScrim()
+                onListChanged()
             }
-            showAtLocation(rootView, Gravity.END or Gravity.TOP, 0, 0)
+        }
+    }
+
+    private class ProtectedPanel(val dialog: Dialog, val onDismiss: () -> Unit)
+
+    private fun showPanel(root: View, content: View, width: Int, onDismiss: () -> Unit): PopupWindow? {
+        val panelElevation = activity.dpToPx(READING_HISTORY_PANEL_ELEVATION_DP).toFloat()
+        if (!PrivacySessionManager.isUnlocked) {
+            return PopupWindow(content, width, ViewGroup.LayoutParams.MATCH_PARENT, true).apply {
+                isOutsideTouchable = true
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                animationStyle = R.style.Animation_ComicLab_ReadingHistoryPanel
+                elevation = panelElevation
+                setOnDismissListener { onDismiss() }
+                showAtLocation(root, Gravity.END or Gravity.TOP, 0, 0)
+            }
+        }
+
+        val dialog = Dialog(activity).apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setContentView(content)
+            setCanceledOnTouchOutside(true)
+        }
+        checkNotNull(dialog.window).apply {
+            addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setWindowAnimations(R.style.Animation_ComicLab_ReadingHistoryPanel)
+            setGravity(Gravity.END or Gravity.TOP)
+            setLayout(width, ViewGroup.LayoutParams.MATCH_PARENT)
+            decorView.elevation = panelElevation
+        }
+        val panel = ProtectedPanel(dialog, onDismiss)
+        protectedPanel = panel
+        dialog.setOnDismissListener { finishProtectedPanelDismissal(panel) }
+        dialog.show()
+        return null
+    }
+
+    private fun finishProtectedPanelDismissal(panel: ProtectedPanel) {
+        if (protectedPanel !== panel) return
+        protectedPanel = null
+        panel.onDismiss()
+    }
+
+    private fun AlertDialog.Builder.showClearConfirmation(epoch: Long) {
+        if (epoch != PrivacySessionManager.sessionEpoch) return
+        clearConfirmation = createRounded().also { dialog ->
+            if (PrivacySessionManager.isUnlocked) {
+                checkNotNull(dialog.window).addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            dialog.show()
         }
     }
 
     internal fun dismissSidePanels() {
         clearConfirmation?.dismiss()
         clearConfirmation = null
+        protectedPanel?.let { panel ->
+            panel.dialog.dismiss()
+            finishProtectedPanelDismissal(panel)
+        }
         dismissReadingHistoryPanel()
         dismissFavoriteComicsPanel()
         dismissFavoritePathsPanel()
@@ -300,6 +325,10 @@ internal class SidePanelController(
 
     internal fun dismissSidePanelsImmediately() {
         clearConfirmation?.window?.decorView?.visibility = View.INVISIBLE
+        protectedPanel?.dialog?.window?.apply {
+            decorView.visibility = View.INVISIBLE
+            setWindowAnimations(0)
+        }
         listOf(readingHistoryPopupWindow, favoritePathsPopupWindow, favoriteComicsPopupWindow).forEach { popup ->
             popup?.contentView?.visibility = View.INVISIBLE
             popup?.animationStyle = 0
