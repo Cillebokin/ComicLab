@@ -3,6 +3,8 @@ package com.example.comiclab.core.archive.cache
 import android.util.Log
 import java.io.Closeable
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -166,6 +168,18 @@ internal class PreparedReaderCacheLeaseRegistry(
         val canonicalPath = canonicalPath(directory) ?: return
         val pathToDelete = synchronized(lock) {
             val state = directories.getOrPut(canonicalPath) { DirectoryState() }
+            state.pendingDelete = true
+            reserveDeletionLocked(canonicalPath, state)
+        }
+        pathToDelete?.let(::scheduleDeletion)
+    }
+
+    fun requestDeleteIfUnused(directory: File) {
+        if (!Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS)) return
+        val canonicalPath = canonicalPath(directory) ?: return
+        val pathToDelete = synchronized(lock) {
+            val state = directories.getOrPut(canonicalPath) { DirectoryState() }
+            if (state.leases.isNotEmpty() || state.activeWriteOperations > 0 || state.deleting) return
             state.pendingDelete = true
             reserveDeletionLocked(canonicalPath, state)
         }
@@ -363,13 +377,21 @@ internal class PreparedReaderCacheLeaseRegistry(
     private fun canonicalPath(directory: File): String? = canonicalPathFor(directory)
 
     companion object {
+        const val CACHE_ROOT_NAME = "prepared_reader"
         private const val TAG = "PreparedCacheLease"
+        private val preparedDirectoryName = Regex("[0-9a-f]{1,8}_[0-9]+(?:_[0-9]+)?")
 
         private val processDeletionExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "ComicLabPreparedCacheCleanup").apply { isDaemon = true }
         }
 
         val process = PreparedReaderCacheLeaseRegistry()
+
+        fun startupCleanupCandidates(cacheDir: File): Array<out File> {
+            val root = File(cacheDir, CACHE_ROOT_NAME)
+            if (!Files.isDirectory(root.toPath(), NOFOLLOW_LINKS)) return emptyArray()
+            return root.listFiles { _, name -> preparedDirectoryName.matches(name) }.orEmpty()
+        }
 
         fun canonicalPathFor(directory: File): String? = runCatching {
             directory.canonicalPath

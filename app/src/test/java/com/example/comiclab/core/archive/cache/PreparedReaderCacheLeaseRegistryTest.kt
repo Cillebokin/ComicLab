@@ -198,6 +198,32 @@ class PreparedReaderCacheLeaseRegistryTest {
     }
 
     @Test
+    fun startupCleanupClearsOnlyCapturedDirectoriesWithoutAnActiveReader() {
+        val deletionExecutor = QueuedExecutor()
+        val registry = PreparedReaderCacheLeaseRegistry(deletionExecutor)
+        val root = temporaryFolder.newFolder("prepared_reader")
+        val orphan = File(root, "ab12_1700000000000").apply { mkdir() }
+        val restored = File(root, "ab13_1700000000000_1").apply { mkdir() }
+        val unrelated = File(root, "keep").apply { mkdir() }
+        File(orphan, "page.jpg").writeText("old")
+        val restoredPage = File(restored, "page.jpg").apply { writeText("restored") }
+        val candidates = PreparedReaderCacheLeaseRegistry.startupCleanupCandidates(temporaryFolder.root)
+
+        val newDirectory = File(root, "ab14_1700000000001").apply { mkdir() }
+        val newPage = File(newDirectory, "page.jpg").apply { writeText("new") }
+        val restoredOwner = checkNotNull(registry.acquireReaderOwner(restored))
+        candidates.forEach(registry::requestDeleteIfUnused)
+        restoredOwner.close()
+
+        assertEquals(1, deletionExecutor.pendingTaskCount)
+        deletionExecutor.runNext()
+        assertFalse(orphan.exists())
+        assertEquals("restored", restoredPage.readText())
+        assertEquals("new", newPage.readText())
+        assertTrue(unrelated.isDirectory)
+    }
+
+    @Test
     fun recursiveDeletionDoesNotHoldTheRegistryLock() {
         val deleteStarted = CountDownLatch(1)
         val finishDelete = CountDownLatch(1)

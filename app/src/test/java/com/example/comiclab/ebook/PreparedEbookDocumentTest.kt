@@ -161,6 +161,22 @@ class PreparedEbookDocumentTest {
         } finally { first.close(); second.close() }
     }
 
+    @Test fun startupCleanupPreservesActiveDocumentsAndFilesCreatedAfterTheSnapshot() {
+        PreparedEbookDocument.prepare(FakeSession(), folder.root).use { active ->
+            val directory = active.htmlFile.parentFile!!
+            val orphan = File(directory, "reader-123-chapter-0.html").apply { writeText("old chapter") }
+            val candidates = PreparedEbookDocument.startupCleanupCandidates(folder.root)
+            val newFile = File(directory, "reader-456.html").apply { writeText("new document") }
+
+            PreparedEbookDocument.deleteUnusedFiles(candidates)
+
+            assertFalse(orphan.exists())
+            assertNotNull(active.openHtml()?.use { it.readBytes() })
+            assertTrue(active.openChapter(0)?.bufferedReader()?.use { "body" in it.readText() } == true)
+            assertEquals("new document", newFile.readText())
+        }
+    }
+
     @Test fun aPurgedCacheFileDoesNotThrowOutOfTheWebViewResourceCallback() {
         val session = FakeSession()
         val prepared = PreparedEbookDocument.prepare(session, folder.root)

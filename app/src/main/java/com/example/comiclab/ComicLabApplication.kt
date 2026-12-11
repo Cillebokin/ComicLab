@@ -11,9 +11,11 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.example.comiclab.core.archive.cache.ArchiveEntryFileCache
+import com.example.comiclab.core.archive.cache.PreparedReaderCacheLeaseRegistry
 import com.example.comiclab.core.diagnostics.CrashLogManager
 import com.example.comiclab.core.nas.NasShareArchiveDownloader
 import com.example.comiclab.core.nas.NasPublicDownloadPartJournal
+import com.example.comiclab.ebook.PreparedEbookDocument
 import com.example.comiclab.ui.privacy.PrivacySessionManager
 
 class ComicLabApplication : Application() {
@@ -33,8 +35,16 @@ class ComicLabApplication : Application() {
                 Log.w("ComicLabNAS", "Could not clean interrupted NAS partial files", it)
             }
         val publicStorageRoot = runCatching { Environment.getExternalStorageDirectory() }
+        // Record the previous process's entries before this process can start a reader.
+        val preparedCaches = runCatching { PreparedReaderCacheLeaseRegistry.startupCleanupCandidates(cacheDir) }
+        val ebookDocuments = runCatching { PreparedEbookDocument.startupCleanupCandidates(cacheDir) }
         Thread(
             {
+                preparedCaches.mapCatching { caches ->
+                    caches.forEach(PreparedReaderCacheLeaseRegistry.process::requestDeleteIfUnused)
+                }.onFailure { Log.w("ComicLab", "Could not clean interrupted comic preparation caches", it) }
+                ebookDocuments.mapCatching(PreparedEbookDocument::deleteUnusedFiles)
+                    .onFailure { Log.w("ComicLab", "Could not clean interrupted ebook documents", it) }
                 runCatching {
                     NasPublicDownloadPartJournal.openIfWritable(this, publicStorageRoot.getOrThrow())?.recover()
                 }

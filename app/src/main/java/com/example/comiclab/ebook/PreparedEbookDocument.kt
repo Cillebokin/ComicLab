@@ -7,6 +7,8 @@ import com.example.comiclab.ebook.html.EbookStyle
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 /** 所有权归阅读会话；退出、取消和失败时一并关闭流、会话与临时文档。 */
 internal class PreparedEbookDocument private constructor(
@@ -57,14 +59,33 @@ internal class PreparedEbookDocument private constructor(
     }
 
     companion object {
+        private const val CACHE_DIRECTORY_NAME = "ebook-documents"
         private val activeFiles = mutableSetOf<File>()
 
+        fun startupCleanupCandidates(cacheDir: File): Array<out File> {
+            val directory = File(cacheDir, CACHE_DIRECTORY_NAME)
+            if (!Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS)) return emptyArray()
+            return documentFiles(directory.canonicalFile)
+        }
+
+        fun deleteUnusedFiles(candidates: Array<out File>) {
+            candidates.forEach { file ->
+                synchronized(activeFiles) {
+                    if (file !in activeFiles && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+
+        private fun documentFiles(directory: File): Array<out File> =
+            directory.listFiles { _, name -> name.startsWith("reader-") && name.endsWith(".html") }.orEmpty()
+
         private fun createFile(cacheDir: File): File = synchronized(activeFiles) {
-            val directory = File(cacheDir, "ebook-documents").canonicalFile
+            val directory = File(cacheDir, CACHE_DIRECTORY_NAME).canonicalFile
             check(directory.isDirectory || directory.mkdirs()) { "Cannot create ebook document cache" }
             // 清除上次进程被结束留下的本功能缓存，不触及当前仍在读取的文档。
-            directory.listFiles()?.filter { it.name.startsWith("reader-") && it.extension == "html" && it !in activeFiles }
-                ?.forEach { it.delete() }
+            deleteUnusedFiles(documentFiles(directory))
             File.createTempFile("reader-", ".html", directory).also(activeFiles::add)
         }
 

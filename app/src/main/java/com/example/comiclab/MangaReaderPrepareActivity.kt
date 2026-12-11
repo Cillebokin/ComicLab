@@ -411,7 +411,7 @@ class MangaReaderPrepareActivity : AppCompatActivity() {
     private fun createPreparedReaderDirectory(
         file: File
     ): Pair<File, PreparedReaderCacheLeaseRegistry.Lease>? {
-        val root = File(cacheDir, PREPARED_READER_CACHE_ROOT)
+        val root = File(cacheDir, PreparedReaderCacheLeaseRegistry.CACHE_ROOT_NAME)
         if (!root.mkdirs() && !root.isDirectory) {
             return null
         }
@@ -432,7 +432,7 @@ class MangaReaderPrepareActivity : AppCompatActivity() {
 
     private fun clearOldPreparedReaderCaches() {
         val cleanupStartedAtNanos = ComicLabPerformance.nowNanos()
-        val root = File(cacheDir, PREPARED_READER_CACHE_ROOT)
+        val root = File(cacheDir, PreparedReaderCacheLeaseRegistry.CACHE_ROOT_NAME)
         val now = System.currentTimeMillis()
         val staleDirectoriesResult = runCatching {
             root.listFiles()
@@ -473,7 +473,6 @@ class MangaReaderPrepareActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val PREPARED_READER_CACHE_ROOT = "prepared_reader"
         private const val PREPARED_READER_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
         private const val MAX_CACHE_DIRECTORY_COLLISION_ATTEMPTS = 100
         private const val INITIAL_FORWARD_PREPARE_COUNT = 5
