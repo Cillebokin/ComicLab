@@ -15,7 +15,10 @@ import android.widget.ListView
 import android.widget.TextView
 import com.example.comiclab.core.nas.NasShareStore
 import com.example.comiclab.core.store.PrivacyStore
+import com.example.comiclab.core.transfer.FileOperationProgress
 import com.example.comiclab.ui.browser.model.FileItem
+import com.example.comiclab.ui.browser.transfer.FileTransferMode
+import com.example.comiclab.ui.browser.transfer.FileTransferWorkflowController
 import com.example.comiclab.ui.privacy.PatternLockView
 import com.example.comiclab.ui.privacy.PrivacyAccessGuard.PRIVACY_VIRTUAL_ROOT_PATH
 import com.example.comiclab.ui.privacy.PrivacyAuthDialogController
@@ -27,6 +30,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Rule
@@ -45,6 +49,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowEnvironment
+import org.robolectric.shadows.ShadowToast
 import org.robolectric.shadows.ShadowView
 import org.robolectric.util.ReflectionHelpers
 
@@ -364,6 +369,223 @@ class PrivacyEntryRobolectricTest {
         val root = root()
         val directory = File(root, "pending private shelf").apply { check(mkdir()) }
         assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        withConfigurationOutputPaused { finishExport ->
+            withMain(root) { activity ->
+                assertTrue(privacyDirectoryAction(activity, directory).performClick())
+                assertTrue(listedFiles(activity).contains(directory))
+                assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
+
+                finishExport()
+                awaitPrivacyMark(activity)
+                awaitDirectory(activity)
+                assertEquals(setOf(directory.canonicalPath), PrivacyStore.privacyDirectories(app))
+                assertFalse(listedFiles(activity).contains(directory))
+            }
+        }
+    }
+
+    @Test fun delayedPrivacyMarkLeavesAnOverlappingPendingCutAlone() {
+        val root = root()
+        val directory = File(root, "pending private shelf").apply { check(mkdir()) }
+        val source = File(directory, "child shelf").apply { check(mkdir()) }
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        withConfigurationOutputPaused { finishExport ->
+            withMain(root) { activity ->
+                assertTrue(privacyDirectoryAction(activity, directory).performClick())
+                activity.beginFileTransferForTest(source, FileTransferMode.CUT)
+                val pending = checkNotNull(activity.fileTransferControllerForTest.pendingTransfer)
+
+                finishExport()
+                awaitPrivacyMark(activity)
+                assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
+                assertEquals(pending, activity.fileTransferControllerForTest.pendingTransfer)
+                assertEquals(activity.getString(R.string.file_transfer_source_in_use), ShadowToast.getTextOfLatestToast())
+            }
+        }
+    }
+
+    @Test fun delayedPrivacyMarkDoesNotCommitWhileItsDirectoryIsAnActivePasteDestination() =
+        verifyMarkDuringPaste(markDestination = true)
+
+    @Test fun delayedPrivacyMarkCanCommitDuringAnUnrelatedPaste() = verifyMarkDuringPaste(markDestination = false)
+
+    @Test fun queuedPrivacyMarkFromDestroyedBrowserKeepsNewBrowsersPendingCut() {
+        val root = root()
+        val directory = File(root, "pending private shelf").apply { check(mkdir()) }
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        assertTrue(app.getSharedPreferences("saf_prefs", 0).edit()
+            .putString("current_path", root.path).putBoolean("storage_permission_prompted", true).commit())
+        val writer = ReflectionHelpers.getStaticField<ExecutorService>(PrivacyStore::class.java, "writer")
+        val markLock = ReflectionHelpers.getStaticField<ReentrantLock>(PrivacyStore::class.java, "directoryAdditionLock")
+        val releaseWrite = CountDownLatch(1)
+        val pausedWrite = writer.submit { check(releaseWrite.await(10, TimeUnit.SECONDS)) }
+        try {
+            Robolectric.buildActivity(MainActivity::class.java).setup().use { browser ->
+                val oldActivity = browser.get()
+                val oldMarks = ReflectionHelpers.getField<ExecutorService>(oldActivity, "privacyMarkExecutor")
+                awaitDirectory(oldActivity)
+                assertTrue(privacyDirectoryAction(oldActivity, directory).performClick())
+                // Acquiring this lock means the mark can reach the writer even when its Activity shuts down.
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (!markLock.isLocked && System.nanoTime() < deadline) Thread.sleep(1)
+                assertTrue("The old browser's mark must have acquired the additions lock", markLock.isLocked)
+
+                browser.recreate()
+                assertTrue(oldActivity.isDestroyed)
+                val activity = browser.get()
+                awaitDirectory(activity)
+                activity.beginFileTransferForTest(directory, FileTransferMode.CUT)
+                val pending = checkNotNull(activity.fileTransferControllerForTest.pendingTransfer)
+
+                releaseWrite.countDown()
+                assertTrue(oldMarks.awaitTermination(10, TimeUnit.SECONDS))
+                idle()
+                assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
+                assertEquals(pending, activity.fileTransferControllerForTest.pendingTransfer)
+            }
+        } finally {
+            releaseWrite.countDown()
+            pausedWrite.get(10, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test fun delayedPrivacyMarkDoesNotInterruptStagedDirectoryCutPublication() {
+        val root = root()
+        val destination = File(root, "pending private shelf").apply { check(mkdir()) }
+        val source = File(root, "comic shelf").apply { check(mkdir()) }
+        File(source, "comic.cbz").writeText("ordinary content")
+        val target = File(destination, source.name)
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+
+        withConfigurationOutputPaused { finishExport ->
+            withMain(root) { activity ->
+                assertTrue(privacyDirectoryAction(activity, destination).performClick())
+                val atPublication = CountDownLatch(1)
+                val releasePublication = CountDownLatch(1)
+                val workflow = ReflectionHelpers.callInstanceMethod<FileTransferWorkflowController>(
+                    activity, "getFileTransferWorkflowController"
+                )
+                val progressReporter: (MainActivity.FileOperationProgressViews) -> (FileOperationProgress) -> Unit = {
+                    { progress ->
+                        if (progress.phase == FileOperationProgress.Phase.PUBLISHING) {
+                            atPublication.countDown()
+                            check(releasePublication.await(10, TimeUnit.SECONDS))
+                        }
+                    }
+                }
+                ReflectionHelpers.setField(workflow, "createProgressReporterCallback", progressReporter)
+
+                try {
+                    activity.currentPathForTest = destination.path
+                    activity.beginFileTransferForTest(source, FileTransferMode.CUT)
+                    assertTrue(activity.findViewById<View>(R.id.btnPasteFile).performClick())
+                    assertTrue("The directory cut must reach staged publication", atPublication.await(5, TimeUnit.SECONDS))
+                    assertTrue(source.isDirectory)
+                    assertFalse(target.exists())
+
+                    finishExport()
+                    awaitPrivacyMark(activity)
+                    assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
+                    assertEquals(activity.getString(R.string.file_transfer_in_progress), ShadowToast.getTextOfLatestToast())
+                } finally {
+                    releasePublication.countDown()
+                    activity.fileTransferExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+                    idle()
+                }
+                assertEquals("ordinary content", File(target, "comic.cbz").readText())
+                assertFalse(source.exists())
+                assertEquals(setOf(target.name), destination.list().orEmpty().toSet())
+
+                assertCanMarkAfterPaste(activity, root, destination)
+            }
+        }
+    }
+
+    @Test fun delayedPrivacyMarkDoesNotCommitAfterEnteringPrivacySpace() {
+        val root = root()
+        val directory = File(root, "pending private shelf").apply { check(mkdir()) }
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        withConfigurationOutputPaused { finishExport ->
+            withMain(root) { activity ->
+                assertTrue(privacyDirectoryAction(activity, directory).performClick())
+                assertTrue(pull(activity))
+                awaitAuth(activity)
+                draw(pattern)
+                awaitAuth(activity)
+                assertTrue(PrivacySessionManager.isInPrivacySpace)
+
+                finishExport()
+                awaitPrivacyMark(activity)
+                assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
+                assertEquals(PRIVACY_VIRTUAL_ROOT_PATH, activity.currentPathForTest)
+            }
+        }
+    }
+
+    @Test fun firstPrivacyMarkDoesNotCommitWhenItsDirectoryIsSelectedAfterHashing() {
+        val root = root()
+        val directory = File(root, "pending private shelf").apply { check(mkdir()) }
+        withMain(root) { activity ->
+            assertTrue(privacyDirectoryAction(activity, directory).performClick())
+            typePin(pin)
+            typePin(pin)
+            draw(pattern)
+            draw(pattern)
+            awaitAuthWorker(activity)
+
+            activity.beginFileTransferForTest(directory, FileTransferMode.COPY)
+            val pending = checkNotNull(activity.fileTransferControllerForTest.pendingTransfer)
+            idle()
+            awaitAuth(activity)
+            assertEquals(PrivacyStore.CredentialState.UNINITIALIZED, PrivacyStore.credentialState(app))
+            assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
+            assertEquals(pending, activity.fileTransferControllerForTest.pendingTransfer)
+        }
+    }
+
+    private fun verifyMarkDuringPaste(markDestination: Boolean) {
+        val root = root()
+        val directory = File(root, "pending private shelf").apply { check(mkdir()) }
+        val destination = if (markDestination) File(directory, "paste destination") else File(root, "${directory.name} other")
+        check(destination.mkdir())
+        val source = File(root, "comic.cbz").apply { writeText("ordinary content") }
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        withConfigurationOutputPaused { finishExport ->
+            withMain(root) { activity ->
+                assertTrue(privacyDirectoryAction(activity, directory).performClick())
+                activity.currentPathForTest = destination.path
+                activity.beginFileTransferForTest(source, FileTransferMode.COPY)
+                val releasePaste = CountDownLatch(1)
+                activity.fileTransferExecutorForTest.execute { check(releasePaste.await(10, TimeUnit.SECONDS)) }
+                try {
+                    assertTrue(activity.findViewById<View>(R.id.btnPasteFile).performClick())
+                    assertTrue(activity.fileTransferControllerForTest.isTransferInProgress)
+                    finishExport()
+                    awaitPrivacyMark(activity)
+                    assertEquals(if (markDestination) emptySet<String>() else setOf(directory.canonicalPath),
+                        PrivacyStore.privacyDirectories(app))
+                } finally {
+                    releasePaste.countDown()
+                    activity.fileTransferExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+                    idle()
+                }
+                assertEquals("ordinary content", File(destination, source.name).readText())
+                assertFalse(activity.fileTransferControllerForTest.isTransferInProgress)
+                if (markDestination) assertCanMarkAfterPaste(activity, root, directory)
+            }
+        }
+    }
+
+    private fun assertCanMarkAfterPaste(activity: MainActivity, parent: File, directory: File) {
+        activity.currentPathForTest = parent.path
+        activity.loadCurrentDirectoryForTest()
+        awaitDirectory(activity)
+        assertTrue(privacyDirectoryAction(activity, directory).performClick())
+        awaitPrivacyMark(activity)
+        assertEquals(setOf(directory.canonicalPath), PrivacyStore.privacyDirectories(app))
+    }
+
+    private fun withConfigurationOutputPaused(test: (finishExport: () -> Unit) -> Unit) {
         val exporter = Executors.newSingleThreadExecutor()
         val writing = CountDownLatch(1)
         val finishWriting = CountDownLatch(1)
@@ -375,25 +597,20 @@ class PrivacyEntryRobolectricTest {
         }
         try {
             assertTrue(writing.await(10, TimeUnit.SECONDS))
-            withMain(root) { activity ->
-                assertTrue(privacyDirectoryAction(activity, directory).performClick())
-                assertFalse(export.isDone)
-                assertTrue(listedFiles(activity).contains(directory))
-                assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
-
+            test {
                 finishWriting.countDown()
                 export.get(10, TimeUnit.SECONDS)
-                val markExecutor = ReflectionHelpers.getField<ExecutorService>(activity, "privacyMarkExecutor")
-                markExecutor.submit {}.get(10, TimeUnit.SECONDS)
-                idle()
-                awaitDirectory(activity)
-                assertEquals(setOf(directory.canonicalPath), PrivacyStore.privacyDirectories(app))
-                assertFalse(listedFiles(activity).contains(directory))
             }
         } finally {
             finishWriting.countDown()
             exporter.shutdownNow()
         }
+    }
+
+    private fun awaitPrivacyMark(activity: MainActivity) {
+        val markExecutor = ReflectionHelpers.getField<ExecutorService>(activity, "privacyMarkExecutor")
+        markExecutor.submit {}.get(10, TimeUnit.SECONDS)
+        idle()
     }
 
     @Test fun directoryMenuInitializesAtomicallyAndUnlockAllowsRemovingOnlyTheTopLevelMark() {

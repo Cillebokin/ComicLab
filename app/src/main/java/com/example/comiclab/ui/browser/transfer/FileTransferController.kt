@@ -6,6 +6,7 @@ import java.io.File
 
 /** Owns the pending transfer and the paste-in-progress state for the browser. */
 class FileTransferController {
+    @Volatile
     var pendingTransfer: PendingFileTransfer? = null
         private set
 

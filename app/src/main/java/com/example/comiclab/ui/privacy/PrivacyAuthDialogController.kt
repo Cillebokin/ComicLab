@@ -66,13 +66,14 @@ internal class PrivacyAuthDialogController(
 
     fun startInitializationFlow(
         initialDirectory: File? = null,
+        canCommit: () -> Boolean = { true },
         onCompleted: () -> Unit
     ) {
         if (PrivacyStore.credentialState(context) != CredentialState.UNINITIALIZED) return
         start { active ->
             collectNewPin(active) { _, pin ->
                 collectNewPattern(active, completeConfirmationOnRelease = true) { prompt, pattern ->
-                    prepareInitialization(active, prompt, pin, pattern, initialDirectory, onCompleted)
+                    prepareInitialization(active, prompt, pin, pattern, initialDirectory, canCommit, onCompleted)
                 }
             }
         }
@@ -84,6 +85,7 @@ internal class PrivacyAuthDialogController(
         pin: String,
         pattern: List<Int>,
         initialDirectory: File?,
+        canCommit: () -> Boolean,
         onCompleted: () -> Unit
     ) {
         prompt.enableInput(false)
@@ -91,7 +93,8 @@ internal class PrivacyAuthDialogController(
         submit(active, prompt, {
             runCatching {
                 PrivacyStore.prepareCredentialInitialization(context, pin, pattern, initialDirectory) {
-                    isCurrent(active) && (initialDirectory == null || PrivacyAccessGuard.canMarkDirectory(initialDirectory))
+                    isCurrent(active) && canCommit() &&
+                        (initialDirectory == null || PrivacyAccessGuard.canMarkDirectory(initialDirectory))
                 }
             }.getOrNull()
         }) { commit ->

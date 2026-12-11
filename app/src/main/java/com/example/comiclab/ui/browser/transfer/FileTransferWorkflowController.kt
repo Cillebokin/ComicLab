@@ -14,6 +14,7 @@ import androidx.annotation.MainThread
 import com.example.comiclab.AppSettings
 import com.example.comiclab.MainActivity.FileOperationProgressViews
 import com.example.comiclab.R
+import com.example.comiclab.core.store.BookcaseFolderPaths
 import com.example.comiclab.core.store.EbookProgressStore
 import com.example.comiclab.core.store.FavoriteComicStore
 import com.example.comiclab.core.store.FavoritePathStore
@@ -31,7 +32,7 @@ import com.example.comiclab.ui.privacy.PrivacySessionManager
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Coordinates browser file and directory copy/cut flows using Activity-owned UI and executor resources. */
 internal class FileTransferWorkflowController(
@@ -50,8 +51,11 @@ internal class FileTransferWorkflowController(
 ) {
     companion object {
         // The executor can finish an accepted paste after its Activity is destroyed.
-        private val pasteInProgress = AtomicBoolean(false)
+        private val activePastePaths = AtomicReference<PastePaths?>()
         private val detachedNormalPasteListeners = mutableSetOf<(List<File>) -> Unit>()
+
+        fun hasActivePasteTouching(canonicalDirectory: File): Boolean =
+            activePastePaths.get()?.touches(canonicalDirectory) == true
 
         @MainThread
         fun addDetachedNormalPasteListener(listener: (List<File>) -> Unit) {
@@ -61,6 +65,15 @@ internal class FileTransferWorkflowController(
         @MainThread
         fun removeDetachedNormalPasteListener(listener: (List<File>) -> Unit) {
             detachedNormalPasteListeners.remove(listener)
+        }
+    }
+
+    private class PastePaths(val source: File, val target: File, val isDirectory: Boolean) {
+        fun touches(directory: File): Boolean {
+            fun overlaps(path: File): Boolean =
+                BookcaseFolderPaths.isPathInDirectory(path.path, directory.path) ||
+                    (isDirectory && BookcaseFolderPaths.isPathInDirectory(directory.path, path.path))
+            return overlaps(source) || overlaps(target)
         }
     }
 
@@ -158,11 +171,13 @@ internal class FileTransferWorkflowController(
 
         val privateEpoch = PrivacySessionManager.sessionEpoch.takeIf { PrivacySessionManager.isInPrivacySpace }
         val transfer = PendingFileTransfer(file.absolutePath, mode, file.isDirectory, privateEpoch)
-        sourceRestriction(transfer)?.let { restriction ->
-            showRestriction(restriction, privateEpoch != null)
-            return
+        val (restriction, started) = PrivacyStore.withStableDirectoryMarks {
+            val restriction = sourceRestriction(transfer)
+            restriction to (restriction == null && stateController.begin(transfer))
         }
-        if (stateController.begin(transfer)) {
+        if (restriction != null) {
+            showRestriction(restriction, privateEpoch != null)
+        } else if (started) {
             updateFileTransferToolbar()
         }
     }
@@ -341,14 +356,22 @@ internal class FileTransferWorkflowController(
         PrivacyAccessGuard.allowsLocalChild(applicationContext, destination, target, transfer.privacyEpoch != null) &&
             (!transfer.isDirectory || !PrivacyStore.hasOwnOrDescendantPrivacyMark(applicationContext, target.path))
 
-    private fun capturePathCheck(transfer: PendingFileTransfer, destination: File, target: File): () -> Boolean {
+    private fun capturePastePaths(transfer: PendingFileTransfer, target: File): PastePaths? {
+        val source = PrivacyAccessGuard.resolveLocalPath(File(transfer.sourcePath)) ?: return null
+        val resolvedTarget = PrivacyAccessGuard.resolveLocalPath(target) ?: return null
+        return PastePaths(source, resolvedTarget, transfer.isDirectory)
+    }
+
+    private fun pastePathCheck(
+        transfer: PendingFileTransfer,
+        destination: File,
+        target: File,
+        paths: PastePaths? = capturePastePaths(transfer, target)
+    ): () -> Boolean {
         val source = File(transfer.sourcePath)
-        val approvedSource = PrivacyAccessGuard.resolveLocalPath(source)
-        val approvedTarget = PrivacyAccessGuard.resolveLocalPath(target)
         return {
-            approvedSource != null && approvedTarget != null &&
-                PrivacyAccessGuard.resolveLocalPath(source) == approvedSource &&
-                PrivacyAccessGuard.resolveLocalPath(target) == approvedTarget &&
+            paths != null && PrivacyAccessGuard.resolveLocalPath(source) == paths.source &&
+                PrivacyAccessGuard.resolveLocalPath(target) == paths.target &&
                 sourceRestriction(transfer) == null && destinationAllowed(transfer, destination, target)
         }
     }
@@ -409,15 +432,29 @@ internal class FileTransferWorkflowController(
 
     private fun beginPaste(
         transfer: PendingFileTransfer,
-        pathCheck: () -> Boolean,
+        destination: File,
+        target: File,
         finishFailed: () -> Boolean
     ): ActivePaste? {
-        if (!pasteInProgress.compareAndSet(false, true)) {
-            showMessage(getString(R.string.file_transfer_in_progress))
+        val paths = capturePastePaths(transfer, target)
+        val pathCheck = pastePathCheck(transfer, destination, target, paths)
+        // Reserve the paths before a queued privacy mark can commit. Keep the reservation through publication.
+        val rejection = PrivacyStore.withStableDirectoryMarks {
+            when {
+                activePastePaths.get() != null -> R.string.file_transfer_in_progress
+                paths == null || !matchesMode(transfer) || !pathCheck() -> R.string.privacy_operation_denied
+                else -> {
+                    activePastePaths.set(paths)
+                    null
+                }
+            }
+        }
+        if (rejection != null) {
+            showMessage(getString(rejection))
             return null
         }
         if (!stateController.startPaste(transfer)) {
-            pasteInProgress.set(false)
+            activePastePaths.set(null)
             return null
         }
         var progress: FileOperationProgressViews? = null
@@ -433,7 +470,7 @@ internal class FileTransferWorkflowController(
                 finishFailed()
                 progress?.let(::dismissFileOperationProgress)
             } finally {
-                pasteInProgress.set(false)
+                activePastePaths.set(null)
             }
             throw failure
         }
@@ -462,7 +499,7 @@ internal class FileTransferWorkflowController(
             } finally {
                 if (ownsPaste) {
                     activePaste = null
-                    pasteInProgress.set(false)
+                    activePastePaths.set(null)
                 }
             }
         }
@@ -528,9 +565,9 @@ internal class FileTransferWorkflowController(
             FavoriteComicStore.isFavorite(activity, sourceFile)
         val wasInReadingHistory = transfer.mode == FileTransferMode.CUT &&
             ReadingHistoryStore.items(activity).any { it.file.absolutePath == sourceFile.absolutePath }
-        val pathCheck = capturePathCheck(transfer, destinationDirectory, targetFile)
         val finishFailed = { stateController.finishPaste(transfer, FileTransferOperations.Result.FAILED) }
-        val paste = beginPaste(transfer, pathCheck, finishFailed) ?: return
+        val paste = beginPaste(transfer, destinationDirectory, targetFile, finishFailed) ?: return
+        val pathCheck = paste.pathCheck
         val progressViews = paste.progress
         enqueue(onFailure = {
             if (completePaste(transfer, progressViews, pathCheck, finish = finishFailed)) {
@@ -650,10 +687,10 @@ internal class FileTransferWorkflowController(
         }
 
         val scrollState = captureFileListScrollState()
-        val pathCheck = capturePathCheck(transfer, destinationDirectory, targetDirectory)
-        val paste = beginPaste(transfer, pathCheck) {
+        val paste = beginPaste(transfer, destinationDirectory, targetDirectory) {
             stateController.finishPaste(transfer, DirectoryTransferOperations.Result.FAILED)
         } ?: return
+        val pathCheck = paste.pathCheck
         val progressViews = paste.progress
         enqueue(onFailure = {
             handleDirectoryTransferResult(transfer, DirectoryTransferOperations.Result.FAILED, destinationDirectory, scrollState, progressViews, pathCheck)
@@ -739,7 +776,7 @@ internal class FileTransferWorkflowController(
         destinationDirectory: File,
         scrollState: FileListScrollState?,
         progressViews: FileOperationProgressViews,
-        pathCheck: () -> Boolean = capturePathCheck(transfer, destinationDirectory, File(destinationDirectory, File(transfer.sourcePath).name)),
+        pathCheck: () -> Boolean = pastePathCheck(transfer, destinationDirectory, File(destinationDirectory, File(transfer.sourcePath).name)),
         changedDirectories: List<File> = emptyList()
     ) {
         val showResult = completePaste(transfer, progressViews, pathCheck, changedDirectories) {

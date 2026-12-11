@@ -725,6 +725,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        privacyMarkExecutor.shutdownNow()
         FileTransferWorkflowController.removeDetachedNormalPasteListener(detachedNormalPasteListener)
         PrivacySessionManager.removeListener(privacyLockListener)
         privacyAuth.close()
@@ -751,7 +752,6 @@ class MainActivity : AppCompatActivity() {
         classifyGeneration.incrementAndGet()
         directoryLoadExecutor.shutdownNow()
         directoryChildCountExecutor.shutdownNow()
-        privacyMarkExecutor.shutdownNow()
         pendingDirectoryChildCountPaths.clear()
         classifyExecutor.shutdownNow()
         fileTransferExecutor.shutdown()
@@ -943,8 +943,12 @@ class MainActivity : AppCompatActivity() {
 
     internal fun enterPrivacyBrowser(verifiedEpoch: Long): Boolean {
         if (isNasSourceSelected || !Environment.isExternalStorageManager() || isFileTransferInProgress) return false
-        val normalDirectory = PrivacyAccessGuard.resolveNormalRestoreDirectory(this, currentPath) ?: return false
-        if (!PrivacySessionManager.enterPrivacySpace(normalDirectory.path, verifiedEpoch)) return false
+        val entered = PrivacyStore.withStableDirectoryMarks {
+            val normalDirectory = PrivacyAccessGuard.resolveNormalRestoreDirectory(this, currentPath)
+                ?: return@withStableDirectoryMarks false
+            PrivacySessionManager.enterPrivacySpace(normalDirectory.path, verifiedEpoch)
+        }
+        if (!entered) return false
         captureFileListScrollState()?.let(::normalScrollState)?.let(directoryScrollStateCache::save)
         showPrivacyBrowser()
         loadCurrentDirectory()
@@ -1448,10 +1452,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun privacyDirectoryAction(directory: File): Int? {
         if (isNasSourceSelected || !Environment.isExternalStorageManager() || !canUseBrowserItem(directory) ||
-            isFileTransferInProgress || containsPendingFileTransferSource(directory) ||
-            !PrivacyAccessGuard.canMarkDirectory(directory)
+            isFileTransferInProgress || containsPendingFileTransferSource(directory)
         ) return null
-        if (!privacyBrowserActive) return R.string.privacy_set_directory
+        val target = PrivacyAccessGuard.resolveLocalPath(directory, allowRoot = false) ?: return null
+        if (!target.isDirectory) return null
+        if (!privacyBrowserActive) {
+            return R.string.privacy_set_directory.takeUnless { FileTransferWorkflowController.hasActivePasteTouching(target) }
+        }
         if (!PrivacyStore.isPrivacyDirectoryMarked(this, directory.path)) return null
         return if (currentPath == PRIVACY_VIRTUAL_ROOT_PATH) R.string.privacy_remove_directory
         else R.string.privacy_clear_independent_mark
@@ -1459,10 +1466,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyPrivacyDirectoryAction(directory: File, action: Int) {
         val target = PrivacyAccessGuard.resolveLocalPath(directory, allowRoot = false) ?: return
-        fun reportResult(saved: Boolean) {
+        // A mark already submitted to PrivacyStore can reach its commit check after shutdownNow().
+        fun canSaveMark() = !privacyMarkExecutor.isShutdown && !PrivacySessionManager.isInPrivacySpace &&
+            Environment.isExternalStorageManager() &&
+            PrivacyAccessGuard.resolveLocalPath(target, allowRoot = false) == target
+        fun transferRestriction(): Int? = when {
+            containsPendingFileTransferSource(target) -> R.string.file_transfer_source_in_use
+            FileTransferWorkflowController.hasActivePasteTouching(target) -> R.string.file_transfer_in_progress
+            else -> null
+        }
+        fun reportResult(saved: Boolean, failureMessage: Int = R.string.privacy_directory_write_failed) {
             if (saved) onPrivacyMarksChanged()
             showMessage(when {
-                !saved -> R.string.privacy_directory_write_failed
+                !saved -> failureMessage
                 action == R.string.privacy_set_directory -> R.string.privacy_directory_marked
                 action == R.string.privacy_remove_directory -> R.string.privacy_directory_removed
                 else -> R.string.privacy_independent_mark_removed
@@ -1472,13 +1488,18 @@ class MainActivity : AppCompatActivity() {
             if (privacyDirectoryAction(target) != action) return
             val context = applicationContext
             privacyMarkExecutor.execute {
+                var restriction: Int? = null
                 val saved = runCatching {
                     PrivacyStore.addPrivacyDirectory(context, target) {
-                        Environment.isExternalStorageManager() &&
-                            PrivacyAccessGuard.resolveLocalPath(target, allowRoot = false) == target
+                        restriction = transferRestriction()
+                        restriction == null && canSaveMark()
                     }
                 }.getOrDefault(false)
-                runOnUiThread { if (!isFinishing && !isDestroyed) reportResult(saved) }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        reportResult(saved, restriction ?: R.string.privacy_directory_write_failed)
+                    }
+                }
             }
         }
         if (action != R.string.privacy_set_directory) {
@@ -1488,7 +1509,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         when (PrivacyStore.credentialState(this)) {
-            PrivacyStore.CredentialState.UNINITIALIZED -> privacyAuth.startInitializationFlow(target) {
+            PrivacyStore.CredentialState.UNINITIALIZED -> privacyAuth.startInitializationFlow(
+                target, canCommit = { canSaveMark() && transferRestriction() == null }
+            ) {
                 onPrivacyMarksChanged()
                 showMessage(R.string.privacy_first_mark_hint)
             }
