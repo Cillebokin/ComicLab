@@ -4,6 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 object FavoritePathStore {
 
@@ -125,9 +127,10 @@ object FavoritePathStore {
     }
 
     @Synchronized
-    internal fun removeDirectory(context: Context, directory: File) {
-        val path = directory.absolutePath
-        removeMatching(context) { BookcaseFolderPaths.isPathInDirectory(it, path) }
+    internal fun removeAbsentDirectories(context: Context, directories: Set<File>) {
+        if (directories.isEmpty()) return
+        val paths = directories.mapTo(mutableSetOf()) { it.absolutePath }
+        removeMatching(context) { it in paths && Files.notExists(File(it).toPath(), NOFOLLOW_LINKS) }
     }
 
     private fun removeMatching(context: Context, matches: (String) -> Boolean) {

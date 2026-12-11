@@ -157,7 +157,7 @@ object ReaderProgressStore {
         }
     }
 
-    private fun publishPendingResumeProgress(clearedKey: String? = null) {
+    private fun publishPendingResumeProgress(clearedKeys: Set<String> = emptySet()) {
         val snapshot = mutableMapOf<String, PendingResumeProgress>()
         pendingWrites.keys.filter { it.enqueueOrder > 0 }.sortedBy { it.enqueueOrder }.forEach { write ->
             val previous = snapshot[write.archiveKey]?.value
@@ -179,7 +179,7 @@ object ReaderProgressStore {
         activeWrite?.takeIf { it !in pendingWrites }?.let {
             snapshot.putIfAbsent(it.archiveKey, PendingResumeProgress(null, false))
         }
-        if (clearedKey != null) snapshot[clearedKey] = PendingResumeProgress(null, false)
+        clearedKeys.forEach { snapshot[it] = PendingResumeProgress(null, false) }
         pendingResumeProgress = snapshot
     }
 
@@ -354,7 +354,7 @@ object ReaderProgressStore {
                 setOf(archiveKey)
             }
             pendingWrites.keys.removeAll { it.archiveKey in keys }
-            publishPendingResumeProgress(clearedKey = archiveKey)
+            publishPendingResumeProgress(clearedKeys = setOf(archiveKey))
             try {
                 prefs.edit().apply { keys.forEach { removeProgress(it) } }.apply()
             } finally {
@@ -364,19 +364,26 @@ object ReaderProgressStore {
     }
 
     internal fun removeDeletedFileProgress(context: Context, archiveKey: String): Boolean =
-        synchronized(writeLock) {
+        removeDeletedFilesProgress(context, setOf(archiveKey))
+
+    internal fun removeDeletedFilesProgress(context: Context, archiveKeys: Set<String>): Boolean {
+        if (archiveKeys.isEmpty()) return true
+        return synchronized(writeLock) {
             // An in-flight write finishes before the removal, and queued writes lose their registration.
             val prefs = preferences(context)
             synchronized(stateLock) {
-                pendingWrites.keys.removeAll { it.archiveKey == archiveKey }
-                publishPendingResumeProgress(clearedKey = archiveKey)
+                pendingWrites.keys.removeAll { it.archiveKey in archiveKeys }
+                publishPendingResumeProgress(clearedKeys = archiveKeys)
             }
             try {
-                prefs.edit().removeProgress(archiveKey).commit()
+                val editor = prefs.edit()
+                archiveKeys.forEach { editor.removeProgress(it) }
+                editor.commit()
             } finally {
                 synchronized(stateLock) { publishPendingResumeProgress() }
             }
         }
+    }
 
     internal fun removeDirectory(context: Context, directory: File) {
         val rawPath = directory.absolutePath

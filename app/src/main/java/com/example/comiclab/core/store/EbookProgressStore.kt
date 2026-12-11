@@ -65,9 +65,16 @@ object EbookProgressStore {
         PrefsGateway.open(context, PREFS_NAME).edit().removeProgress(progressKey(file)).apply()
     }
 
-    @Synchronized
     internal fun removeDeletedFileProgress(context: Context, identity: String): Boolean =
-        PrefsGateway.open(context, PREFS_NAME).edit().removeProgress(progressKey(identity)).commit()
+        removeDeletedFilesProgress(context, setOf(identity))
+
+    @Synchronized
+    internal fun removeDeletedFilesProgress(context: Context, identities: Set<String>): Boolean {
+        if (identities.isEmpty()) return true
+        val editor = PrefsGateway.open(context, PREFS_NAME).edit()
+        identities.forEach { editor.removeProgress(progressKey(it)) }
+        return editor.commit()
+    }
 
     @Synchronized
     internal fun removeForFileIdentity(context: Context, file: File, fileSize: Long, modifiedAt: Long) {

@@ -4,7 +4,10 @@ import com.example.comiclab.core.transfer.DirectoryTransferOperations
 import com.example.comiclab.core.transfer.FileOperationProgress
 import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.core.store.EbookProgressStore
+import com.example.comiclab.core.store.FavoriteComicStore
+import com.example.comiclab.core.store.FavoritePathStore
 import com.example.comiclab.core.store.ReaderProgressStore
+import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.ui.privacy.PrivacySessionManager
 import android.content.Context
@@ -21,6 +24,7 @@ import com.example.comiclab.ui.browser.model.FileItem
 import com.example.comiclab.ui.browser.transfer.FileTransferMode
 import com.example.comiclab.ui.browser.transfer.PendingFileTransfer
 import java.io.File
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import androidx.core.content.ContextCompat
@@ -124,6 +128,316 @@ class MainActivityFileTransferToolbarTest {
             assertTrue(queued.commit())
             assertEquals(3 to -20, ReaderProgressStore.readPositionAndOffset(context, comic))
             assertEquals(EbookProgress(3, 0.5f), EbookProgressStore.load(context, ebook))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun partialDirectoryDeleteRefreshesAndOnlyClearsRecordsOfDeletedEntries() {
+        val root = temporaryFolder.newFolder("partial-delete")
+        val library = File(root, "library").apply { mkdir() }
+        val removedFolder = File(library, "removed").apply { mkdir() }
+        val removedComic = File(library, "removed.cbz").apply { writeText("comic") }
+        val removedEbook = File(library, "removed.epub").apply { writeText("ebook") }
+        val retained = object : File(library, "retained.cbz") {
+            override fun delete(): Boolean = false
+        }.apply { writeText("retained") }
+        val retainedEbook = File(library, "retained.epub").apply { writeText("retained ebook") }
+        val offlineComic = File(removedFolder, "offline.cbz").apply { writeText("offline") }
+        val parkedComic = File(root, "parked-offline.cbz")
+        val directory = object : File(library.path) {
+            override fun listFiles(): Array<File> = arrayOf(retainedEbook, retained, removedComic, removedEbook, removedFolder)
+        }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        val versions = listOf(removedComic, removedEbook).associateWith { it.lastModified() }
+        listOf(removedFolder, library).forEach { FavoritePathStore.record(context, it) }
+        AppSettings.setBookcaseDirectories(context, listOf(removedFolder, library), enabled = true)
+        listOf(removedComic, removedEbook, retained, retainedEbook, offlineComic).forEach { file ->
+            FavoriteComicStore.record(context, file)
+            ReadingHistoryStore.record(context, file)
+        }
+        assertTrue(ReaderProgressStore.prepareSave(context, removedComic, 2, -17).commit())
+        assertTrue(ReaderProgressStore.prepareSave(context, retained, 3, -12).commit())
+        assertTrue(ReaderProgressStore.prepareSave(context, offlineComic, 6, -15).commit())
+        assertTrue(offlineComic.renameTo(parkedComic))
+        val queued = ReaderProgressStore.prepareSave(context, removedComic, 5, -22)
+        EbookProgressStore.save(context, removedEbook, EbookProgress(2, 0.4f))
+        EbookProgressStore.save(context, retainedEbook, EbookProgress(3, 0.5f))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            val before = activity.directoryLoadGenerationForTest
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, directory))
+            activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(retained.isFile)
+            assertTrue(retainedEbook.isFile)
+            assertFalse(removedFolder.exists())
+            assertFalse(removedComic.exists())
+            assertFalse(removedEbook.exists())
+            assertEquals(activity.getString(R.string.delete_directory_partial, 3), ShadowToast.getTextOfLatestToast())
+            assertTrue("the list must be loaded again after a partial deletion", activity.directoryLoadGenerationForTest > before)
+            assertFalse(queued.commit())
+
+            assertTrue(removedFolder.mkdir())
+            assertTrue(parkedComic.renameTo(offlineComic))
+            removedComic.writeText("comic")
+            removedEbook.writeText("ebook")
+            versions.forEach { (file, time) -> assertTrue(file.setLastModified(time)) }
+            assertEquals(setOf(library.absolutePath), FavoritePathStore.favoriteDirectoryPaths(context))
+            assertEquals(setOf(library.absolutePath), AppSettings.bookcaseDirectoryPaths(context))
+            val retainedPaths = setOf(retained.absolutePath, retainedEbook.absolutePath, offlineComic.absolutePath)
+            assertEquals(retainedPaths, FavoriteComicStore.favoriteFilePaths(context))
+            assertEquals(retainedPaths, ReadingHistoryStore.items(context).map { it.file.absolutePath }.toSet())
+            assertNull(ReaderProgressStore.savedReadingProgress(context, removedComic))
+            assertNull(EbookProgressStore.load(context, removedEbook))
+            assertEquals(3 to -12, ReaderProgressStore.readPositionAndOffset(context, retained))
+            assertEquals(6 to -15, ReaderProgressStore.readPositionAndOffset(context, offlineComic))
+            assertEquals(EbookProgress(3, 0.5f), EbookProgressStore.load(context, retainedEbook))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun partialDeletePreservesRecordsWhenADeletedChildDirectoryIsRecreated() {
+        val root = temporaryFolder.newFolder("partial-restore")
+        val library = File(root, "library").apply { mkdir() }
+        val restored = File(library, "restored").apply { mkdir() }
+        val comic = File(restored, "comic.cbz").apply { writeText("retained content") }
+        val parked = File(root, "parked.cbz")
+        val failed = object : File(library, "failure.cbz") {
+            override fun delete(): Boolean {
+                check(!restored.exists())
+                check(restored.mkdir())
+                check(parked.renameTo(comic))
+                return false
+            }
+        }.apply { writeText("still here") }
+        val target = object : File(library.path) {
+            override fun listFiles(): Array<File> = arrayOf(failed, restored)
+        }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(ReaderProgressStore.prepareSave(context, comic, 4, -13).commit())
+        FavoriteComicStore.record(context, comic)
+        ReadingHistoryStore.record(context, comic)
+        FavoritePathStore.record(context, restored)
+        AppSettings.setBookcaseDirectories(context, listOf(restored), enabled = true)
+        assertTrue(comic.renameTo(parked))
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, target))
+            activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(activity.getString(R.string.delete_directory_partial, 1), ShadowToast.getTextOfLatestToast())
+            assertTrue(failed.isFile)
+            assertEquals("retained content", comic.readText())
+            assertEquals(4 to -13, ReaderProgressStore.readPositionAndOffset(context, comic))
+            assertTrue(FavoriteComicStore.isFavorite(context, comic))
+            assertTrue(ReadingHistoryStore.items(context).any { it.file == comic })
+            assertTrue(FavoritePathStore.isFavorite(context, restored))
+            assertTrue(AppSettings.isBookcaseDirectory(context, restored))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun partialDeleteKeepsFolderSettingsWhenDirectoryReturnsDuringCleanup() {
+        val root = temporaryFolder.newFolder("partial-restore-during-cleanup")
+        val library = File(root, "library").apply { mkdir() }
+        val restored = File(library, "restored").apply { mkdir() }
+        val failed = object : File(library, "failed.cbz") {
+            override fun delete() = false
+        }.apply { writeText("keep") }
+        val target = object : File(library.path) {
+            override fun listFiles(): Array<File> = arrayOf(failed, restored)
+        }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        FavoritePathStore.record(context, restored)
+        AppSettings.setBookcaseDirectory(context, restored, enabled = true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            val executor = activity.directoryLoadExecutorForTest
+            val worker = executor.submit(Callable { Thread.currentThread() }).get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+            synchronized(FavoritePathStore) {
+                ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, target))
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (worker.state != Thread.State.BLOCKED || worker.stackTrace.none {
+                    it.className == FavoritePathStore::class.java.name && it.methodName.startsWith("remove")
+                }) {
+                    check(System.nanoTime() < deadline) { "Directory cleanup did not reach the favorite store" }
+                    Thread.sleep(5)
+                }
+                assertFalse(restored.exists())
+                assertTrue(restored.mkdir())
+            }
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(restored.isDirectory && failed.isFile)
+            assertEquals(activity.getString(R.string.delete_directory_partial, 1), ShadowToast.getTextOfLatestToast())
+            assertEquals(listOf(true, true), listOf(
+                FavoritePathStore.isFavorite(context, restored),
+                AppSettings.isBookcaseDirectory(context, restored)
+            ))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun successfulDeleteOnlyClearsRecordsForFilesActuallyDeletedWhenRootReturns() {
+        val root = temporaryFolder.newFolder("full-delete-restored-root")
+        val library = File(root, "library").apply { mkdir() }
+        val restored = File(library, "restored.cbz").apply { writeText("keep") }
+        val removed = File(library, "removed.epub").apply { writeText("remove") }
+        val removedTimestamp = removed.lastModified()
+        val parked = File(root, "parked.cbz")
+        val target = object : File(library.path) {
+            override fun delete(): Boolean {
+                check(super.delete())
+                check(library.mkdir())
+                check(parked.renameTo(restored))
+                return true
+            }
+        }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(ReaderProgressStore.prepareSave(context, restored, 3, -23).commit())
+        EbookProgressStore.save(context, removed, EbookProgress(2, 0.4f))
+        listOf(restored, removed).forEach {
+            FavoriteComicStore.record(context, it)
+            ReadingHistoryStore.record(context, it)
+        }
+        FavoritePathStore.record(context, library)
+        AppSettings.setBookcaseDirectory(context, library, enabled = true)
+        assertTrue(restored.renameTo(parked))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, target))
+            activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(activity.getString(R.string.delete_directory_success), ShadowToast.getTextOfLatestToast())
+            assertEquals("keep", restored.readText())
+            assertFalse(removed.exists())
+            removed.writeText("remove")
+            assertTrue(removed.setLastModified(removedTimestamp))
+            assertEquals(setOf(restored.absolutePath), FavoriteComicStore.favoriteFilePaths(context))
+            assertEquals(listOf(restored), ReadingHistoryStore.items(context).map { it.file })
+            assertEquals(3 to -23, ReaderProgressStore.readPositionAndOffset(context, restored))
+            assertNull(EbookProgressStore.load(context, removed))
+            assertTrue(FavoritePathStore.isFavorite(context, library))
+            assertTrue(AppSettings.isBookcaseDirectory(context, library))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun partialPrivateDirectoryDeleteClearsMarksOnlyForRemovedBranches() {
+        val root = temporaryFolder.newFolder("partial-private-delete")
+        val hidden = File(root, "hidden").apply { mkdir() }
+        val removed = File(hidden, "removed").apply { mkdir() }
+        val offline = File(removed, "offline").apply { mkdir() }
+        val parked = File(root, "parked")
+        val restored = File(hidden, "restored").apply { mkdir() }
+        val retained = object : File(hidden, "retained") {
+            override fun delete(): Boolean {
+                check(!restored.exists())
+                check(restored.mkdir())
+                return false
+            }
+        }.apply { mkdir() }
+        val ordered = object : File(hidden.path) {
+            override fun listFiles(): Array<File> = arrayOf(retained, restored, removed)
+        }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        listOf(hidden, retained, removed, restored, offline).forEach { assertTrue(PrivacyStore.addPrivacyDirectory(context, it)) }
+        assertTrue(offline.renameTo(parked))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, ordered))
+            activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse(removed.exists())
+            assertTrue(retained.isDirectory)
+            assertTrue(restored.isDirectory)
+            val keptMarks = listOf(hidden, retained, restored, offline).map { it.canonicalPath }.toSet()
+            assertEquals(keptMarks, PrivacyStore.privacyDirectories(context))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun completePrivateDirectoryDeletionClearsOfflineDescendantMarks() {
+        val root = temporaryFolder.newFolder("delete-private-orphan")
+        val hidden = File(root, "hidden").apply { mkdir() }
+        val target = File(hidden, "series").apply { mkdir() }
+        val offline = File(target, "offline").apply { mkdir() }
+        val sibling = File(hidden, "series-other").apply { mkdir() }
+        val parked = File(root, "parked")
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        listOf(hidden, offline, sibling).forEach { assertTrue(PrivacyStore.addPrivacyDirectory(context, it)) }
+        assertTrue(offline.renameTo(parked))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, target))
+            activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertFalse(target.exists())
+            assertTrue(parked.isDirectory)
+            assertEquals(activity.getString(R.string.delete_directory_success), ShadowToast.getTextOfLatestToast())
+            assertEquals(setOf(hidden.canonicalPath, sibling.canonicalPath), PrivacyStore.privacyDirectories(context))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun completePrivateDirectoryDeletionKeepsOfflineMarksWhenRootReturns() {
+        val root = temporaryFolder.newFolder("restore-private-root")
+        val hidden = File(root, "hidden").apply { mkdir() }
+        val target = File(hidden, "series").apply { mkdir() }
+        val offline = File(target, "offline").apply { mkdir() }
+        val removed = File(target, "removed").apply { mkdir() }
+        val parked = File(root, "parked")
+        val recreated = object : File(target.path) {
+            override fun delete(): Boolean {
+                check(super.delete())
+                check(target.mkdir())
+                return true
+            }
+        }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        listOf(hidden, target, offline, removed).forEach { assertTrue(PrivacyStore.addPrivacyDirectory(context, it)) }
+        assertTrue(offline.renameTo(parked))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, recreated))
+            activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(target.isDirectory)
+            assertTrue(parked.isDirectory)
+            assertFalse(removed.exists())
+            assertEquals(activity.getString(R.string.delete_directory_success), ShadowToast.getTextOfLatestToast())
+            assertEquals(setOf(hidden.canonicalPath, target.canonicalPath, offline.canonicalPath), PrivacyStore.privacyDirectories(context))
+            assertTrue(parked.renameTo(offline))
+            assertTrue(PrivacyStore.isPrivacyDirectoryMarked(context, offline.path))
         } finally { controller.pause().stop().destroy() }
     }
 

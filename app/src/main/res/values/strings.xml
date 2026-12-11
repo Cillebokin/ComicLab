@@ -378,7 +378,10 @@
     <string name="delete_directory_title">删除文件夹</string>
     <string name="delete_directory_message">是否删除该文件夹？\n（删除后无法恢复！）</string>
     <string name="delete_directory_success">已删除文件夹</string>
+    <string name="delete_directory_progress_cleanup_failed">文件夹已删除，未能清除阅读进度</string>
     <string name="delete_directory_failed">删除文件夹失败</string>
+    <string name="delete_directory_partial">已删除 %1$d 项，部分内容未能删除</string>
+    <string name="delete_directory_partial_cleanup_failed">已删除 %1$d 项，部分内容和记录未能清理</string>
     <string name="copy_start_marker">复制特征标记</string>
     <string name="copied_path">已复制路径</string>
     <string name="copied_file_name">已复制文件名</string>

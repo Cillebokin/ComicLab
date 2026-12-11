@@ -92,6 +92,7 @@ internal object DirectoryFileTree {
         directory: File,
         canContinue: () -> Boolean = { true },
         canAccessEntry: (File) -> Boolean = entryAccess(directory, allowLeafLinks = true),
+        deleteOne: (File) -> Boolean = File::delete,
         onProgress: (FileOperationProgress) -> Unit = {}
     ): Boolean {
         if (!directory.isDirectory && !Files.isSymbolicLink(directory.toPath())) {
@@ -118,6 +119,7 @@ internal object DirectoryFileTree {
                 phase = FileOperationProgress.Phase.DELETING,
                 canContinue = canContinue,
                 canAccessEntry = canAccessEntry,
+                deleteOne = deleteOne,
                 onProgress = onProgress
             )
         }.getOrDefault(false)
@@ -129,6 +131,7 @@ internal object DirectoryFileTree {
         phase: FileOperationProgress.Phase,
         canContinue: () -> Boolean,
         canAccessEntry: (File) -> Boolean,
+        deleteOne: (File) -> Boolean,
         onProgress: (FileOperationProgress) -> Unit
     ): Boolean {
         return runCatching {
@@ -140,7 +143,7 @@ internal object DirectoryFileTree {
                     currentItemName = directory.name
                 )
             )
-            deleteEntry(directory, state, canContinue, canAccessEntry)
+            deleteEntry(directory, state, canContinue, canAccessEntry, deleteOne)
         }.getOrDefault(false)
     }
 
@@ -148,7 +151,8 @@ internal object DirectoryFileTree {
         entry: File,
         state: DeleteState,
         canContinue: () -> Boolean,
-        canAccessEntry: (File) -> Boolean
+        canAccessEntry: (File) -> Boolean,
+        deleteOne: (File) -> Boolean
     ): Boolean {
         val pendingEntries = ArrayDeque<PendingDeletion>()
         pendingEntries.addLast(PendingDeletion(entry, deleteAfterChildren = false))
@@ -172,7 +176,7 @@ internal object DirectoryFileTree {
                 continue
             }
 
-            if (!current.delete()) {
+            if (!deleteOne(current)) {
                 return false
             }
             state.recordDeleted(current.name)

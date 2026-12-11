@@ -144,6 +144,11 @@ object FavoriteComicStore {
     }
 
     @Synchronized
+    internal fun removeFiles(context: Context, paths: Set<String>) {
+        if (paths.isNotEmpty()) removeMatching(context) { it in paths }
+    }
+
+    @Synchronized
     internal fun removeDirectory(context: Context, directory: File) {
         val path = directory.absolutePath
         removeMatching(context) { BookcaseFolderPaths.isPathInDirectory(it, path) }

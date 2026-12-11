@@ -5,6 +5,8 @@ import com.example.comiclab.core.store.PrefsGateway
 import android.content.Context
 import android.content.SharedPreferences
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 internal object AppSettingsStore {
     internal const val READING_DIRECTION_TOP_TO_BOTTOM = "top_to_bottom"
@@ -195,7 +197,8 @@ internal object AppSettingsStore {
     fun setBookcaseDirectories(
         context: Context,
         directories: Collection<File>,
-        enabled: Boolean
+        enabled: Boolean,
+        shouldChange: (String) -> Boolean = { true }
     ): Int {
         val selectedPaths = directories.mapTo(mutableSetOf()) { it.absolutePath }
         if (selectedPaths.isEmpty()) {
@@ -207,18 +210,26 @@ internal object AppSettingsStore {
             val currentPaths = preferences.getStringSet(KEY_BOOKCASE_DIRECTORIES, emptySet())
                 .orEmpty()
                 .toSet()
-            val changedCount = selectedPaths.count { (it in currentPaths) != enabled }
-            if (changedCount == 0) {
+            val changedPaths = selectedPaths.filterTo(mutableSetOf()) {
+                (it in currentPaths) != enabled && shouldChange(it)
+            }
+            if (changedPaths.isEmpty()) {
                 return@synchronized 0
             }
 
             preferences.edit()
                 .putStringSet(
                     KEY_BOOKCASE_DIRECTORIES,
-                    BookcaseFolderPaths.withSelections(currentPaths, selectedPaths, enabled)
+                    BookcaseFolderPaths.withSelections(currentPaths, changedPaths, enabled)
                 )
                 .apply()
-            changedCount
+            changedPaths.size
+        }
+    }
+
+    fun removeAbsentBookcaseDirectories(context: Context, directories: Set<File>) {
+        setBookcaseDirectories(context, directories, enabled = false) {
+            Files.notExists(File(it).toPath(), NOFOLLOW_LINKS)
         }
     }
 

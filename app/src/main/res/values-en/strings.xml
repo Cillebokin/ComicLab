@@ -379,7 +379,10 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="delete_directory_title">Delete folder</string>
     <string name="delete_directory_message">Delete this folder?\n(This cannot be undone!)</string>
     <string name="delete_directory_success">Folder deleted</string>
+    <string name="delete_directory_progress_cleanup_failed">Folder deleted, but reading progress could not be cleared</string>
     <string name="delete_directory_failed">Could not delete folder</string>
+    <string name="delete_directory_partial">Deleted %1$d item(s). Some items could not be deleted.</string>
+    <string name="delete_directory_partial_cleanup_failed">Deleted %1$d item(s). Some items and records could not be cleared.</string>
     <string name="copy_start_marker">Copy feature marker</string>
     <string name="copied_path">Path copied</string>
     <string name="copied_file_name">File name copied</string>

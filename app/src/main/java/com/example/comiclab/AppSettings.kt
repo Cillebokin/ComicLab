@@ -102,6 +102,9 @@ object AppSettings {
         enabled: Boolean
     ): Int = AppSettingsStore.setBookcaseDirectories(context, directories, enabled)
 
+    internal fun removeAbsentBookcaseDirectories(context: Context, directories: Set<File>) =
+        AppSettingsStore.removeAbsentBookcaseDirectories(context, directories)
+
     fun bookcaseDirectoryPaths(context: Context): Set<String> =
         AppSettingsStore.bookcaseDirectoryPaths(context)
 

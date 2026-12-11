@@ -103,8 +103,13 @@ object ReadingHistoryStore {
     }
 
     fun remove(context: Context, file: File) {
+        removeFiles(context, setOf(file.absolutePath))
+    }
+
+    internal fun removeFiles(context: Context, paths: Set<String>) {
+        if (paths.isEmpty()) return
         val storedItems = readStoredItems(context) ?: return
-        val updatedItems = storedItems.filterNot { it.path == file.absolutePath }
+        val updatedItems = storedItems.filterNot { it.path in paths }
         saveStoredItems(context, updatedItems, storedItems)
     }
 

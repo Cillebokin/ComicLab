@@ -6,6 +6,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -186,6 +188,25 @@ internal object PrivacyStore {
         return updatePaths(context) { it - path } != null
     }
 
+    /** Paths are captured before deletion. Only a fully deleted, still absent root can clear orphan marks. */
+    internal fun removeAbsentDirectoryMarks(
+        context: Context,
+        canonicalPaths: Set<String>,
+        fullyDeletedRoot: String? = null
+    ): Boolean {
+        if (canonicalPaths.isEmpty() && fullyDeletedRoot == null) return true
+        return updatePaths(context) { current ->
+            val remaining = current.filterNotTo(linkedSetOf()) { path ->
+                path in canonicalPaths && Files.notExists(File(path).toPath(), NOFOLLOW_LINKS)
+            }
+            if (fullyDeletedRoot != null && Files.notExists(File(fullyDeletedRoot).toPath(), NOFOLLOW_LINKS)) {
+                BookcaseFolderPaths.underDirectory(remaining, fullyDeletedRoot)
+            } else {
+                remaining
+            }
+        } != null
+    }
+
     fun removeDirectorySubtree(context: Context, directory: File): Int {
         val path = resolveCanonicalPath(directory) ?: return 0
         return updatePaths(context) { BookcaseFolderPaths.underDirectory(it, path) } ?: 0
@@ -264,13 +285,15 @@ internal object PrivacyStore {
     ): Int? =
         writeToStore {
             val preferences = PrefsGateway.open(context, PREFS_NAME)
-            val previous = readPaths(preferences)
-            val next = change(previous)
-            if (previous == next) return@writeToStore 0
-            if (!commitChanges(preferences, mapOf(KEY_PRIVACY_DIRECTORIES to next), canCommit)) {
-                return@writeToStore null
+            synchronized(lock) {
+                val previous = readPaths(preferences)
+                val next = change(previous)
+                if (previous == next) return@synchronized 0
+                if (!commitChanges(preferences, mapOf(KEY_PRIVACY_DIRECTORIES to next), canCommit)) {
+                    return@synchronized null
+                }
+                abs(next.size - previous.size)
             }
-            abs(next.size - previous.size)
         }
 
     private fun <T> writeToStore(action: () -> T): T {

@@ -98,6 +98,8 @@ import com.example.comiclab.core.transfer.FileOperationProgressPolicy
 import com.example.comiclab.core.transfer.FileTransferOperations
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -3553,34 +3555,98 @@ class MainActivity : AppCompatActivity() {
         val progressViews = showFileOperationProgress()
         val reportProgress = createFileOperationProgressReporter(progressViews)
         directoryLoadExecutor.execute {
-            val deleted = DirectoryFileTree.deleteRecursively(directory, canContinue = pathCheck, onProgress = reportProgress)
+            var deletedCount = 0
+            val deletedDirectories = linkedMapOf<File, String?>()
+            val deletedFiles = mutableSetOf<String>()
+            val deletedMangaKeys = mutableSetOf<String>()
+            val deletedEbookIdentities = mutableSetOf<String>()
+            val affectedDirectories = mutableSetOf<File>()
+            val deleted = DirectoryFileTree.deleteRecursively(
+                directory = directory,
+                canContinue = pathCheck,
+                deleteOne = { entry ->
+                    val isLink = Files.isSymbolicLink(entry.toPath())
+                    val isDirectory = !isLink && entry.isDirectory
+                    val privateDirectoryPath = if (isDirectory && epoch != null) PrivacyStore.resolveCanonicalPath(entry) else null
+                    val readerType = if (isLink || isDirectory) null else ReaderFileDetector.typeOf(entry)
+                    val progressIdentity = when (readerType) {
+                        ReaderFileType.IMAGE_ARCHIVE, ReaderFileType.PDF -> ReaderProgressStore.readerArchiveKey(entry)
+                        ReaderFileType.EPUB, ReaderFileType.MOBI, ReaderFileType.TXT -> EbookProgressStore.fileIdentity(entry)
+                        null -> null
+                    }
+                    if (!entry.delete()) {
+                        false
+                    } else {
+                        deletedCount++
+                        entry.parentFile?.let(affectedDirectories::add)
+                        if (isDirectory) {
+                            deletedDirectories[entry] = privateDirectoryPath
+                            affectedDirectories.add(entry)
+                        } else {
+                            deletedFiles.add(entry.absolutePath)
+                        }
+                        if (progressIdentity != null) {
+                            when (readerType) {
+                                ReaderFileType.IMAGE_ARCHIVE, ReaderFileType.PDF -> deletedMangaKeys.add(progressIdentity)
+                                else -> deletedEbookIdentities.add(progressIdentity)
+                            }
+                        }
+                        true
+                    }
+                },
+                onProgress = reportProgress
+            )
             var privacyMarksCleaned = true
-            if (deleted) {
+            var fileProgressCleaned = true
+            if (deletedCount > 0) {
+                // A sync can restore a directory between deletion and cleanup, even after a complete deletion.
+                runCatching { FavoritePathStore.removeAbsentDirectories(applicationContext, deletedDirectories.keys) }
+                runCatching { AppSettings.removeAbsentBookcaseDirectories(applicationContext, deletedDirectories.keys) }
                 if (epoch != null) {
-                    privacyMarksCleaned = runCatching {
-                        PrivacyStore.removeDirectorySubtree(applicationContext, approved)
-                        !PrivacyStore.hasOwnOrDescendantPrivacyMark(applicationContext, approved.path)
+                    val removedMarks = runCatching {
+                        PrivacyStore.removeAbsentDirectoryMarks(
+                            applicationContext,
+                            deletedDirectories.values.filterNotNull().toSet(),
+                            fullyDeletedRoot = approved.path.takeIf { deleted }
+                        )
                     }.getOrDefault(false)
+                    privacyMarksCleaned = removedMarks && deletedDirectories.none { (entry, privatePath) ->
+                        privatePath == null && Files.notExists(entry.toPath(), NOFOLLOW_LINKS)
+                    }
                 }
-                runCatching { FavoritePathStore.removeDirectory(applicationContext, directory) }
-                runCatching { FavoriteComicStore.removeDirectory(applicationContext, directory) }
-                runCatching { ReadingHistoryStore.removeDirectory(applicationContext, directory) }
-                runCatching { ReaderProgressStore.removeDirectory(applicationContext, directory) }
-                runCatching { EbookProgressStore.removeDirectory(applicationContext, directory) }
-                runCatching { AppSettings.removeBookcaseDirectory(applicationContext, directory) }
-                invalidateDirectoryChildCount(directory.parentFile)
+                runCatching { FavoriteComicStore.removeFiles(applicationContext, deletedFiles) }
+                runCatching { ReadingHistoryStore.removeFiles(applicationContext, deletedFiles) }
+                val mangaCleaned = runCatching {
+                    ReaderProgressStore.removeDeletedFilesProgress(applicationContext, deletedMangaKeys)
+                }.getOrDefault(false)
+                val ebookCleaned = runCatching {
+                    EbookProgressStore.removeDeletedFilesProgress(applicationContext, deletedEbookIdentities)
+                }.getOrDefault(false)
+                fileProgressCleaned = mangaCleaned && ebookCleaned
             }
+            affectedDirectories.forEach(::invalidateDirectoryChildCount)
             invalidateDirectoryChildCount(directory)
             runOnUiThread {
                 dismissFileOperationProgress(progressViews)
-                if (isDestroyed || isFinishing || !inBrowserOperationScope(epoch) || (!deleted && !pathCheck())) {
+                if (isDestroyed || isFinishing || !inBrowserOperationScope(epoch)) {
                     return@runOnUiThread
                 }
-                if (deleted) {
-                    showMessage(if (privacyMarksCleaned) R.string.delete_directory_success else R.string.privacy_directory_mark_cleanup_failed)
-                    loadCurrentDirectory(scrollStateToRestore = scrollState)
-                } else {
-                    showMessage(getString(R.string.delete_directory_failed))
+                when {
+                    deleted -> {
+                        showMessage(when {
+                            !privacyMarksCleaned -> R.string.privacy_directory_mark_cleanup_failed
+                            !fileProgressCleaned -> R.string.delete_directory_progress_cleanup_failed
+                            else -> R.string.delete_directory_success
+                        })
+                        loadCurrentDirectory(scrollStateToRestore = scrollState)
+                    }
+                    deletedCount > 0 -> {
+                        val message = if (privacyMarksCleaned && fileProgressCleaned) R.string.delete_directory_partial
+                            else R.string.delete_directory_partial_cleanup_failed
+                        showMessage(getString(message, deletedCount))
+                        loadCurrentDirectory(scrollStateToRestore = scrollState)
+                    }
+                    pathCheck() -> showMessage(R.string.delete_directory_failed)
                 }
             }
         }
