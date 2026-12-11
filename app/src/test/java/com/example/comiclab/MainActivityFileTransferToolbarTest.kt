@@ -3,6 +3,9 @@ package com.example.comiclab
 import com.example.comiclab.core.transfer.DirectoryTransferOperations
 import com.example.comiclab.core.transfer.FileOperationProgress
 import com.example.comiclab.core.store.PrivacyStore
+import com.example.comiclab.core.store.EbookProgressStore
+import com.example.comiclab.core.store.ReaderProgressStore
+import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.ui.privacy.PrivacySessionManager
 import android.content.Context
 import android.content.DialogInterface
@@ -51,6 +54,77 @@ class MainActivityFileTransferToolbarTest {
     @After fun resetPrivacy() {
         PrivacySessionManager.lock()
         PrivacySessionManager.consumePendingNormalRestorePath()
+    }
+
+    @Test fun singleFileDeletionClearsTheDeletedVersionAndCancelsItsQueuedProgress() {
+        val root = temporaryFolder.newFolder("file-delete-progress")
+        val hidden = File(root, "hidden").apply { mkdir() }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, hidden))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            for (directory in listOf(root, hidden)) {
+                if (directory == hidden) assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+                val comic = File(directory, "deleted.cbz").apply { writeText("comic") }
+                val ebook = File(directory, "deleted.epub").apply { writeText("ebook") }
+                val sibling = File(directory, "retained.cbz").apply { writeText("sibling") }
+                assertTrue(ReaderProgressStore.prepareSave(context, comic, 2, -17, totalCount = 4).commit())
+                assertTrue(ReaderProgressStore.prepareSave(context, sibling, 3, -12).commit())
+                EbookProgressStore.save(context, ebook, EbookProgress(2, 0.4f))
+                val queued = ReaderProgressStore.prepareSave(context, comic, 3, -20)
+
+                for (file in listOf(comic, ebook)) {
+                    val bytes = file.readBytes()
+                    val modifiedAt = file.lastModified()
+                    ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteFileFromBrowser", from(File::class.java, file))
+                    activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+                    shadowOf(Looper.getMainLooper()).idle()
+                    assertFalse(file.exists())
+                    file.writeBytes(bytes)
+                    assertTrue(file.setLastModified(modifiedAt))
+                    assertEquals(modifiedAt, file.lastModified())
+                }
+
+                assertFalse(queued.commit())
+                assertNull(ReaderProgressStore.savedReadingProgress(context, comic))
+                assertEquals(0 to 0, ReaderProgressStore.readPositionAndOffset(context, comic))
+                assertNull(EbookProgressStore.load(context, ebook))
+                assertEquals(3 to -12, ReaderProgressStore.readPositionAndOffset(context, sibling))
+            }
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun failedSingleFileDeletionPreservesBothKindsOfReadingProgress() {
+        val root = temporaryFolder.newFolder("failed-file-delete-progress")
+        val comic = object : File(root, "retained.cbz") {
+            override fun delete(): Boolean = false
+        }.apply { writeText("comic") }
+        val ebook = object : File(root, "retained.epub") {
+            override fun delete(): Boolean = false
+        }.apply { writeText("ebook") }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(root)
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(ReaderProgressStore.prepareSave(context, comic, 2, -17).commit())
+        val queued = ReaderProgressStore.prepareSave(context, comic, 3, -20)
+        EbookProgressStore.save(context, ebook, EbookProgress(3, 0.5f))
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            for (file in listOf(comic, ebook)) {
+                ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteFileFromBrowser", from(File::class.java, file))
+                activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(file.isFile)
+            }
+            assertEquals(2 to -17, ReaderProgressStore.readPositionAndOffset(context, comic))
+            assertTrue(queued.commit())
+            assertEquals(3 to -20, ReaderProgressStore.readPositionAndOffset(context, comic))
+            assertEquals(EbookProgress(3, 0.5f), EbookProgressStore.load(context, ebook))
+        } finally { controller.pause().stop().destroy() }
     }
 
     @Test fun ordinaryParentWithPrivateDescendantCannotBeCopiedCutRenamedOrDeleted() {

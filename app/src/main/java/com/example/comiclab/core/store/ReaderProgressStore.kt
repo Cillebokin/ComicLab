@@ -363,6 +363,21 @@ object ReaderProgressStore {
         }
     }
 
+    internal fun removeDeletedFileProgress(context: Context, archiveKey: String): Boolean =
+        synchronized(writeLock) {
+            // An in-flight write finishes before the removal, and queued writes lose their registration.
+            val prefs = preferences(context)
+            synchronized(stateLock) {
+                pendingWrites.keys.removeAll { it.archiveKey == archiveKey }
+                publishPendingResumeProgress(clearedKey = archiveKey)
+            }
+            try {
+                prefs.edit().removeProgress(archiveKey).commit()
+            } finally {
+                synchronized(stateLock) { publishPendingResumeProgress() }
+            }
+        }
+
     internal fun removeDirectory(context: Context, directory: File) {
         val rawPath = directory.absolutePath
         val canonicalPath = runCatching { directory.canonicalPath }.getOrElse { rawPath }

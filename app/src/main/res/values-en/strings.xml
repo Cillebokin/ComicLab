@@ -373,6 +373,7 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="delete_file_title">Delete file</string>
     <string name="delete_file_message">Delete this file?\n(This cannot be undone!)</string>
     <string name="delete_file_success">File deleted</string>
+    <string name="delete_file_progress_cleanup_failed">File deleted, but reading progress could not be cleared</string>
     <string name="delete_file_failed">Could not delete file</string>
     <string name="delete_directory">Delete folder</string>
     <string name="delete_directory_title">Delete folder</string>

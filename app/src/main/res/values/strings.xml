@@ -372,6 +372,7 @@
     <string name="delete_file_title">删除文件</string>
     <string name="delete_file_message">是否删除该文件？\n（删除后无法恢复！）</string>
     <string name="delete_file_success">已删除文件</string>
+    <string name="delete_file_progress_cleanup_failed">文件已删除，未能清除阅读进度</string>
     <string name="delete_file_failed">删除文件失败</string>
     <string name="delete_directory">删除文件夹</string>
     <string name="delete_directory_title">删除文件夹</string>

@@ -3474,7 +3474,19 @@ class MainActivity : AppCompatActivity() {
                     currentItemName = file.name
                 )
             )
-            val deleted = runCatching { pathCheck() && file.isFile && file.delete() }.getOrDefault(false)
+            var progressCleared = true
+            val deleted = runCatching {
+                if (!pathCheck() || !file.isFile) return@runCatching false
+                val isEbook = ReaderFileDetector.isEbook(file)
+                val progressIdentity = if (isEbook) EbookProgressStore.fileIdentity(file)
+                    else ReaderProgressStore.readerArchiveKey(file)
+                if (!file.delete()) return@runCatching false
+                progressCleared = runCatching {
+                    if (isEbook) EbookProgressStore.removeDeletedFileProgress(applicationContext, progressIdentity)
+                    else ReaderProgressStore.removeDeletedFileProgress(applicationContext, progressIdentity)
+                }.getOrDefault(false)
+                true
+            }.getOrDefault(false)
             if (deleted) {
                 runCatching { FavoriteComicStore.remove(applicationContext, file) }
                 runCatching { ReadingHistoryStore.remove(applicationContext, file) }
@@ -3494,7 +3506,8 @@ class MainActivity : AppCompatActivity() {
                     return@runOnUiThread
                 }
                 if (deleted) {
-                    showMessage(getString(R.string.delete_file_success))
+                    showMessage(getString(if (progressCleared) R.string.delete_file_success
+                        else R.string.delete_file_progress_cleanup_failed))
                     loadCurrentDirectory(scrollStateToRestore = scrollState)
                 } else {
                     showMessage(getString(R.string.delete_file_failed))
