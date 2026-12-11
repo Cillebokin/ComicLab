@@ -1,5 +1,8 @@
 package com.example.comiclab.core.settings
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.net.Uri
 import com.example.comiclab.core.store.ReaderProgressStore
 
@@ -52,6 +55,12 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 class ComicLabConfigurationStoreRobolectricTest {
 
     private val context = RuntimeEnvironment.getApplication()
+
+    private fun ComicLabMangaProgress.withFileVersion() =
+        copy(fileVersion = checkNotNull(ComicLabProgressFileVersion.read(File(path))))
+
+    private fun ComicLabEbookProgress.withFileVersion() =
+        copy(fileVersion = checkNotNull(ComicLabProgressFileVersion.read(File(path))))
     private val preferenceNames = listOf(
         "app_settings",
         "favorite_comic_prefs",
@@ -110,8 +119,8 @@ class ComicLabConfigurationStoreRobolectricTest {
             assertEquals(2, exported.readingHistory.size)
             assertTrue(exported.readingHistory.any { it.path == epub.absolutePath })
             assertEquals(listOf(shelf.absolutePath), exported.bookcasePaths)
-            assertEquals(listOf(ComicLabMangaProgress(cbz.absolutePath, 7, 12)), exported.mangaReadingProgress)
-            assertEquals(listOf(ComicLabEbookProgress(epub.absolutePath, 3, 0.4f)), exported.ebookReadingProgress)
+            assertEquals(listOf(ComicLabMangaProgress(cbz.absolutePath, 7, 12).withFileVersion()), exported.mangaReadingProgress)
+            assertEquals(listOf(ComicLabEbookProgress(epub.absolutePath, 3, 0.4f).withFileVersion()), exported.ebookReadingProgress)
             assertEquals(AppSettings.READING_DIRECTION_LEFT_TO_RIGHT, exported.appSettings.readingDirection)
             assertTrue(exported.appSettings.customReaderBrightnessEnabled == true)
             assertTrue(exported.exportedAt > 0L)
@@ -162,8 +171,8 @@ class ComicLabConfigurationStoreRobolectricTest {
             assertEquals(listOf(ordinaryDirectory.absolutePath), exported.favoritePaths.map { it.path })
             assertEquals(setOf(ordinaryComic, ordinaryEbook), exported.readingHistory.map { it.path }.toSet())
             assertEquals(listOf(ordinaryShelf.absolutePath), exported.bookcasePaths)
-            assertEquals(listOf(ComicLabMangaProgress(ordinaryComic, 3, -10)), exported.mangaReadingProgress)
-            assertEquals(listOf(ComicLabEbookProgress(ordinaryEbook, 2, 0.5f)), exported.ebookReadingProgress)
+            assertEquals(listOf(ComicLabMangaProgress(ordinaryComic, 3, -10).withFileVersion()), exported.mangaReadingProgress)
+            assertEquals(listOf(ComicLabEbookProgress(ordinaryEbook, 2, 0.5f).withFileVersion()), exported.ebookReadingProgress)
             assertEquals(beforeMarking.appSettings, exported.appSettings)
             assertEquals(0, decoded.skippedEntries)
             assertFalse(json.contains(org.json.JSONObject.quote(privateDirectory.absolutePath)))
@@ -371,8 +380,8 @@ class ComicLabConfigurationStoreRobolectricTest {
                 favoritePaths = listOf(ComicLabFavoritePath(ordinaryAlias.absolutePath, 1)),
                 readingHistory = listOf(ComicLabHistoryEntry(comicAlias, 1, comic.length(), comic.lastModified())),
                 bookcasePaths = listOf(ordinaryAlias.absolutePath),
-                mangaReadingProgress = listOf(ComicLabMangaProgress(comicAlias, 3, -10)),
-                ebookReadingProgress = listOf(ComicLabEbookProgress(ebookAlias, 2, 0.5f))
+                mangaReadingProgress = listOf(ComicLabMangaProgress(comicAlias, 3, -10).withFileVersion()),
+                ebookReadingProgress = listOf(ComicLabEbookProgress(ebookAlias, 2, 0.5f).withFileVersion())
             )
             val imported = ComicLabConfigurationJson.decode(ComicLabConfigurationJson.encode(backup))
             assertEquals(6, ComicLabConfigurationStore.importAndMerge(
@@ -415,8 +424,8 @@ class ComicLabConfigurationStoreRobolectricTest {
 
             assertEquals(
                 setOf(
-                    ComicLabMangaProgress(ordinaryBook.absolutePath, 8, -10),
-                    ComicLabMangaProgress(ordinaryAlias.absolutePath, 4, -30)
+                    ComicLabMangaProgress(ordinaryBook.absolutePath, 8, -10).withFileVersion(),
+                    ComicLabMangaProgress(ordinaryAlias.absolutePath, 4, -30).withFileVersion()
                 ),
                 ComicLabConfigurationStore.export(context).mangaReadingProgress.toSet()
             )
@@ -579,11 +588,11 @@ class ComicLabConfigurationStoreRobolectricTest {
                 ),
                 bookcasePaths = listOf(library.absolutePath, missingDirectory.absolutePath),
                 mangaReadingProgress = listOf(
-                    ComicLabMangaProgress(comic.absolutePath, 8, 9),
-                    ComicLabMangaProgress(epub.absolutePath, 8, 9)
+                    ComicLabMangaProgress(comic.absolutePath, 8, 9).withFileVersion(),
+                    ComicLabMangaProgress(epub.absolutePath, 8, 9).withFileVersion()
                 ),
                 ebookReadingProgress = listOf(
-                    ComicLabEbookProgress(epub.absolutePath, 2, 0.6f),
+                    ComicLabEbookProgress(epub.absolutePath, 2, 0.6f).withFileVersion(),
                     ComicLabEbookProgress(missingComic.absolutePath, 1, 0.2f)
                 ),
                 appSettings = ComicLabAppSettings(
@@ -745,8 +754,14 @@ class ComicLabConfigurationStoreRobolectricTest {
                 favoritePaths = listOf(10L, 20L).map { ComicLabFavoritePath(shelf.absolutePath, it) },
                 readingHistory = listOf(20L, 10L).map { ComicLabHistoryEntry(comic.absolutePath, it, 5L, 1L) },
                 bookcasePaths = listOf(shelf.absolutePath, shelf.absolutePath),
-                mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 4, 1), ComicLabMangaProgress(comic.absolutePath, 2, 3)),
-                ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 4, 0.8f), ComicLabEbookProgress(ebook.absolutePath, 2, 0.3f))
+                mangaReadingProgress = listOf(
+                    ComicLabMangaProgress(comic.absolutePath, 4, 1).withFileVersion(),
+                    ComicLabMangaProgress(comic.absolutePath, 2, 3).withFileVersion()
+                ),
+                ebookReadingProgress = listOf(
+                    ComicLabEbookProgress(ebook.absolutePath, 4, 0.8f).withFileVersion(),
+                    ComicLabEbookProgress(ebook.absolutePath, 2, 0.3f).withFileVersion()
+                )
             ))
             assertEquals(6, result.restoredEntries)
             assertEquals(6, result.skippedEntries)
@@ -755,6 +770,187 @@ class ComicLabConfigurationStoreRobolectricTest {
             assertEquals(20L, ReadingHistoryStore.items(context).single().lastReadAt)
             assertEquals(ComicLabMangaProgress(comic.absolutePath, 2, 3), MangaReaderActivity.savedReadingProgress(context, comic))
             assertEquals(com.example.comiclab.ebook.EbookProgress(2, 0.3f), com.example.comiclab.core.store.EbookProgressStore.load(context, ebook))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun importingExportedProgressSkipsReplacedFilesAndRestoresUnchangedFiles() {
+        val root = tempDirectory("comiclab-import-file-version")
+        try {
+            val comic = File(root, "comic.cbz").apply { writeText("original") }
+            val ebook = File(root, "book.epub").apply { writeText("original") }
+            val sameComic = File(root, "same.cbz").apply { writeText("comic") }
+            val sameEbook = File(root, "same.epub").apply { writeText("ebook") }
+            val originalTime = 1_700_000_000_000L
+            assertTrue(comic.setLastModified(originalTime))
+            assertTrue(ebook.setLastModified(originalTime))
+            assertTrue(ReaderProgressStore.prepareSave(context, comic, 7, -20).commit())
+            assertTrue(ReaderProgressStore.prepareSave(context, sameComic, 4, -15).commit())
+            EbookProgressStore.save(context, ebook, EbookProgress(3, 0.4f))
+            EbookProgressStore.save(context, sameEbook, EbookProgress(2, 0.5f))
+            val backup = ComicLabConfigurationJson.decode(
+                ComicLabConfigurationJson.encode(ComicLabConfigurationStore.export(context))
+            )
+            assertEquals(0, backup.skippedEntries)
+            assertEquals(2, backup.configuration.mangaReadingProgress.size)
+            assertEquals(2, backup.configuration.ebookReadingProgress.size)
+
+            comic.writeText("replaced")
+            assertTrue(comic.setLastModified(originalTime + 5_000))
+            ebook.writeText("replacement ebook")
+            assertTrue(ebook.setLastModified(originalTime))
+            assertEquals(null, ReaderProgressStore.savedReadingProgress(context, comic))
+            assertEquals(null, EbookProgressStore.load(context, ebook))
+            assertTrue(context.getSharedPreferences("reader_prefs", 0).edit().clear().commit())
+            assertTrue(context.getSharedPreferences("ebook_progress_prefs", 0).edit().clear().commit())
+
+            val result = ComicLabConfigurationStore.importAndMerge(context, backup.configuration, applyAppSettings = false)
+
+            assertEquals(ComicLabConfigurationImportSummary(2, 2), result)
+            assertEquals(null, ReaderProgressStore.savedReadingProgress(context, comic))
+            assertEquals(null, EbookProgressStore.load(context, ebook))
+            assertEquals(4 to -15, ReaderProgressStore.readPositionAndOffset(context, sameComic))
+            assertEquals(EbookProgress(2, 0.5f), EbookProgressStore.load(context, sameEbook))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun importingLegacyUnversionedProgressSkipsItButRestoresFavoritesAndHistory() {
+        val root = tempDirectory("comiclab-import-unversioned-progress")
+        try {
+            val comic = File(root, "comic.cbz").apply { writeText("comic") }
+            val ebook = File(root, "book.epub").apply { writeText("ebook") }
+            val backup = ComicLabConfigurationJson.decode(
+                ComicLabConfigurationJson.encode(ComicLabConfiguration(
+                    schemaVersion = 1,
+                    favoriteComics = listOf(ComicLabFavoriteComic(comic.path, 1, comic.length(), comic.lastModified())),
+                    readingHistory = listOf(ComicLabHistoryEntry(ebook.path, 2, ebook.length(), ebook.lastModified())),
+                    mangaReadingProgress = listOf(ComicLabMangaProgress(comic.path, 4, -12)),
+                    ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.path, 3, 0.5f))
+                ))
+            )
+            val result = ComicLabConfigurationStore.importAndMerge(context, backup.configuration, applyAppSettings = false)
+
+            assertEquals(ComicLabConfigurationImportSummary(2, 2), result)
+            assertTrue(FavoriteComicStore.isFavorite(context, comic))
+            assertEquals(listOf(ebook), ReadingHistoryStore.items(context).map { it.file })
+            assertEquals(null, ReaderProgressStore.savedReadingProgress(context, comic))
+            assertEquals(null, EbookProgressStore.load(context, ebook))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun mismatchedDuplicateProgressCannotOverrideMatchingBackupEntry() {
+        val root = tempDirectory("comiclab-import-mixed-file-versions")
+        try {
+            val comic = File(root, "comic.cbz").apply { writeText("comic") }
+            val ebook = File(root, "book.epub").apply { writeText("ebook") }
+            val manga = ComicLabMangaProgress(comic.path, 4, -12).withFileVersion()
+            val electronicBook = ComicLabEbookProgress(ebook.path, 3, 0.5f).withFileVersion()
+            val staleManga = manga.copy(
+                position = 9,
+                fileVersion = checkNotNull(manga.fileVersion).copy(modifiedAt = 1)
+            )
+            val staleEbook = electronicBook.copy(
+                chapterIndex = 8,
+                fileVersion = checkNotNull(electronicBook.fileVersion).copy(fileSize = 1)
+            )
+            val summary = ComicLabConfigurationStore.importAndMerge(
+                context,
+                ComicLabConfiguration(
+                    mangaReadingProgress = listOf(manga, staleManga),
+                    ebookReadingProgress = listOf(electronicBook, staleEbook)
+                ),
+                applyAppSettings = false
+            )
+
+            assertEquals(ComicLabConfigurationImportSummary(2, 2), summary)
+            assertEquals(4 to -12, ReaderProgressStore.readPositionAndOffset(context, comic))
+            assertEquals(EbookProgress(3, 0.5f), EbookProgressStore.load(context, ebook))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun importSkipsReplacedFilesBeforeWritingAndDoesNotLeaveProgressForTheOldVersions() {
+        val root = tempDirectory("comiclab-import-replaced-during-write")
+        try {
+            val comic = File(root, "comic.cbz").apply { writeText("original comic") }
+            val ebook = File(root, "book.epub").apply { writeText("original ebook") }
+            val comicTime = comic.lastModified()
+            val ebookTime = ebook.lastModified()
+            val configuration = ComicLabConfiguration(
+                mangaReadingProgress = listOf(ComicLabMangaProgress(comic.path, 9, -10).withFileVersion()),
+                ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.path, 6, 0.5f).withFileVersion())
+            )
+            val changes = mutableListOf<String>()
+            val importContext = object : ContextWrapper(context) {
+                private var mangaReads = 0
+                override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                    val preferences = super.getSharedPreferences(name, mode)
+                    if (name == "reader_prefs" && ++mangaReads == 2) {
+                        comic.writeText("replacement comic with a different size")
+                        changes += name
+                    }
+                    if (name != "ebook_progress_prefs") return preferences
+                    return object : SharedPreferences by preferences {
+                        override fun edit(): SharedPreferences.Editor {
+                            ebook.writeText("replacement ebook with a different size")
+                            changes += name
+                            return preferences.edit()
+                        }
+                    }
+                }
+            }
+
+            val result = ComicLabConfigurationStore.importAndMerge(importContext, configuration, applyAppSettings = false)
+
+            assertEquals(listOf("reader_prefs", "ebook_progress_prefs"), changes)
+            assertEquals(ComicLabConfigurationImportSummary(0, 2), result)
+            assertEquals(null, ReaderProgressStore.savedReadingProgress(context, comic))
+            assertEquals(null, EbookProgressStore.load(context, ebook))
+            comic.writeText("original comic")
+            ebook.writeText("original ebook")
+            assertTrue(comic.setLastModified(comicTime))
+            assertTrue(ebook.setLastModified(ebookTime))
+            assertEquals(null, ReaderProgressStore.savedReadingProgress(context, comic))
+            assertEquals(null, EbookProgressStore.load(context, ebook))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun importPreservesLocalProgressWrittenAfterPreflight() {
+        val root = tempDirectory("comiclab-import-local-during-write")
+        try {
+            val comic = File(root, "comic.cbz").apply { writeText("comic") }
+            val ebook = File(root, "book.epub").apply { writeText("ebook") }
+            val configuration = ComicLabConfiguration(
+                mangaReadingProgress = listOf(ComicLabMangaProgress(comic.path, 9, -10).withFileVersion()),
+                ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.path, 6, 0.5f).withFileVersion())
+            )
+            val localEbook = EbookProgress(2, 0.7f)
+            val importContext = object : ContextWrapper(context) {
+                private val reads = mutableMapOf<String, Int>()
+                override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                    if (name == "reader_prefs" || name == "ebook_progress_prefs") {
+                        val count = (reads[name] ?: 0) + 1
+                        reads[name] = count
+                        if (count == 2) {
+                            if (name == "reader_prefs") {
+                                assertTrue(ReaderProgressStore.prepareSave(context, comic, 3, -15).commit())
+                            } else {
+                                EbookProgressStore.save(context, ebook, localEbook)
+                            }
+                        }
+                    }
+                    return super.getSharedPreferences(name, mode)
+                }
+            }
+
+            val result = ComicLabConfigurationStore.importAndMerge(importContext, configuration, applyAppSettings = false)
+
+            assertEquals(ComicLabConfigurationImportSummary(0, 2, 2), result)
+            assertEquals(3 to -15, ReaderProgressStore.readPositionAndOffset(context, comic))
+            assertEquals(localEbook, EbookProgressStore.load(context, ebook))
         } finally { root.deleteRecursively() }
     }
 
@@ -772,8 +968,8 @@ class ComicLabConfigurationStoreRobolectricTest {
             val result = ComicLabConfigurationStore.importAndMerge(
                 context,
                 ComicLabConfiguration(
-                    mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 2, 0)),
-                    ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f))
+                    mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 2, 0).withFileVersion()),
+                    ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f).withFileVersion())
                 ),
                 applyAppSettings = false
             )
@@ -799,8 +995,8 @@ class ComicLabConfigurationStoreRobolectricTest {
             val result = ComicLabConfigurationStore.importAndMerge(
                 context,
                 ComicLabConfiguration(mangaReadingProgress = listOf(
-                    ComicLabMangaProgress(local.absolutePath, 6, -15),
-                    ComicLabMangaProgress(missing.absolutePath, 3, -27)
+                    ComicLabMangaProgress(local.absolutePath, 6, -15).withFileVersion(),
+                    ComicLabMangaProgress(missing.absolutePath, 3, -27).withFileVersion()
                 )),
                 applyAppSettings = false
             )
@@ -829,8 +1025,8 @@ class ComicLabConfigurationStoreRobolectricTest {
             val result = ComicLabConfigurationStore.importAndMerge(
                 context,
                 ComicLabConfiguration(
-                    mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 6, 128)),
-                    ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 4, 0.6f))
+                    mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 6, 128).withFileVersion()),
+                    ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 4, 0.6f).withFileVersion())
                 ),
                 applyAppSettings = false
             )
@@ -858,8 +1054,8 @@ class ComicLabConfigurationStoreRobolectricTest {
             val result = ComicLabConfigurationStore.importAndMerge(
                 context,
                 ComicLabConfiguration(ebookReadingProgress = listOf(
-                    ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f),
-                    ComicLabEbookProgress(alias.absolutePath, 4, 0.8f)
+                    ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f).withFileVersion(),
+                    ComicLabEbookProgress(alias.absolutePath, 4, 0.8f).withFileVersion()
                 )),
                 applyAppSettings = false
             )
@@ -887,8 +1083,8 @@ class ComicLabConfigurationStoreRobolectricTest {
             val result = ComicLabConfigurationStore.importAndMerge(
                 context,
                 ComicLabConfiguration(ebookReadingProgress = listOf(
-                    ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f),
-                    ComicLabEbookProgress(alias.absolutePath, 4, 0.8f)
+                    ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f).withFileVersion(),
+                    ComicLabEbookProgress(alias.absolutePath, 4, 0.8f).withFileVersion()
                 )),
                 applyAppSettings = false
             )
@@ -1114,7 +1310,7 @@ class ComicLabConfigurationStoreRobolectricTest {
                 val exported = ComicLabConfigurationStore.export(context)
 
                 assertEquals(
-                    listOf(ComicLabMangaProgress(queuedBook.absolutePath, 6, -32, coveredPosition = 7)),
+                    listOf(ComicLabMangaProgress(queuedBook.absolutePath, 6, -32, coveredPosition = 7).withFileVersion()),
                     exported.mangaReadingProgress
                 )
             } finally {
@@ -1152,11 +1348,11 @@ class ComicLabConfigurationStoreRobolectricTest {
 
             val exported = ComicLabConfigurationStore.export(context)
             assertEquals(
-                listOf(ComicLabMangaProgress(cbz.absolutePath, 3, -10, coveredPosition = 4, totalCount = 16)),
+                listOf(ComicLabMangaProgress(cbz.absolutePath, 3, -10, coveredPosition = 4, totalCount = 16).withFileVersion()),
                 exported.mangaReadingProgress
             )
             assertEquals(
-                listOf(ComicLabEbookProgress(epub.absolutePath, 2, 0.0f, chapterCount = 4)),
+                listOf(ComicLabEbookProgress(epub.absolutePath, 2, 0.0f, chapterCount = 4).withFileVersion()),
                 exported.ebookReadingProgress
             )
             assertTrue(exported.appSettings.showFileReadingProgress == true)

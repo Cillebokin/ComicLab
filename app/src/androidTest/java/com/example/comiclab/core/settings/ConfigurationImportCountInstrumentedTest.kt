@@ -54,6 +54,12 @@ class ConfigurationImportCountInstrumentedTest {
     }
 
     private fun file(name: String) = File(temporaryFolder.root, name).apply { writeText("fixture") }
+
+    private fun ComicLabMangaProgress.withFileVersion() =
+        copy(fileVersion = checkNotNull(ComicLabProgressFileVersion.read(File(path))))
+
+    private fun ComicLabEbookProgress.withFileVersion() =
+        copy(fileVersion = checkNotNull(ComicLabProgressFileVersion.read(File(path))))
     private fun comic(file: File, time: Long) = ComicLabFavoriteComic(file.absolutePath, time, file.length(), file.lastModified())
     private fun history(file: File, time: Long) = ComicLabHistoryEntry(file.absolutePath, time, file.length(), file.lastModified())
 
@@ -84,8 +90,8 @@ class ConfigurationImportCountInstrumentedTest {
         assertTrue(moved.renameTo(offline))
         assertEquals(
             setOf(
-                ComicLabEbookProgress(favorite.absolutePath, 4, 0.25f, coordinateVersion = 1),
-                ComicLabEbookProgress(offline.absolutePath, 8, 0.75f, coordinateVersion = 1)
+                ComicLabEbookProgress(favorite.absolutePath, 4, 0.25f, coordinateVersion = 1).withFileVersion(),
+                ComicLabEbookProgress(offline.absolutePath, 8, 0.75f, coordinateVersion = 1).withFileVersion()
             ),
             ComicLabConfigurationStore.export(context).ebookReadingProgress.toSet()
         )
@@ -127,9 +133,9 @@ class ConfigurationImportCountInstrumentedTest {
         val decoded = ComicLabConfigurationJson.decode(backup.readText())
         assertEquals(0, decoded.skippedEntries)
         assertEquals(
-            setOf(mangaProgress, legacyMangaProgress) to setOf(
-                ComicLabEbookProgress(ebook.absolutePath, 3, 0.4f),
-                ComicLabEbookProgress(legacyEbook.absolutePath, 6, 0.8f, coordinateVersion = 1)
+            setOf(mangaProgress.withFileVersion(), legacyMangaProgress.withFileVersion()) to setOf(
+                ComicLabEbookProgress(ebook.absolutePath, 3, 0.4f).withFileVersion(),
+                ComicLabEbookProgress(legacyEbook.absolutePath, 6, 0.8f, coordinateVersion = 1).withFileVersion()
             ),
             decoded.configuration.mangaReadingProgress.toSet() to decoded.configuration.ebookReadingProgress.toSet()
         )
@@ -212,8 +218,14 @@ class ConfigurationImportCountInstrumentedTest {
             favoritePaths = listOf(1L, 2L).map { ComicLabFavoritePath(shelf.absolutePath, it) },
             readingHistory = listOf(history(comic, 20L), history(comic, 10L)),
             bookcasePaths = listOf(shelf.absolutePath, shelf.absolutePath),
-            mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 4, 0), ComicLabMangaProgress(comic.absolutePath, 2, 3)),
-            ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 4, 0.7f), ComicLabEbookProgress(ebook.absolutePath, 2, 0.3f))
+            mangaReadingProgress = listOf(
+                ComicLabMangaProgress(comic.absolutePath, 4, 0).withFileVersion(),
+                ComicLabMangaProgress(comic.absolutePath, 2, 3).withFileVersion()
+            ),
+            ebookReadingProgress = listOf(
+                ComicLabEbookProgress(ebook.absolutePath, 4, 0.7f).withFileVersion(),
+                ComicLabEbookProgress(ebook.absolutePath, 2, 0.3f).withFileVersion()
+            )
         ), applyAppSettings = false)
         assertEquals(6, summary.restoredEntries)
         assertEquals(6, summary.skippedEntries)
@@ -243,8 +255,8 @@ class ConfigurationImportCountInstrumentedTest {
         EbookProgressStore.save(context, ebook, localEbook)
 
         val summary = ComicLabConfigurationStore.importAndMerge(context, ComicLabConfiguration(
-            mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 14, 256)),
-            ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 8, 0.75f))
+            mangaReadingProgress = listOf(ComicLabMangaProgress(comic.absolutePath, 14, 256).withFileVersion()),
+            ebookReadingProgress = listOf(ComicLabEbookProgress(ebook.absolutePath, 8, 0.75f).withFileVersion())
         ), applyAppSettings = false)
 
         assertEquals(0, summary.restoredEntries)
@@ -262,8 +274,8 @@ class ConfigurationImportCountInstrumentedTest {
 
         val summary = ComicLabConfigurationStore.importAndMerge(context, ComicLabConfiguration(
             ebookReadingProgress = listOf(
-                ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f),
-                ComicLabEbookProgress(alias.absolutePath, 4, 0.8f)
+                ComicLabEbookProgress(ebook.absolutePath, 1, 0.2f).withFileVersion(),
+                ComicLabEbookProgress(alias.absolutePath, 4, 0.8f).withFileVersion()
             )
         ), applyAppSettings = false)
 

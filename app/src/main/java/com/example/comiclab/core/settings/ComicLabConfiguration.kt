@@ -2,6 +2,10 @@ package com.example.comiclab.core.settings
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 
 data class ComicLabFavoriteComic(
     val path: String,
@@ -22,12 +26,36 @@ data class ComicLabHistoryEntry(
     val modifiedAt: Long
 )
 
+data class ComicLabProgressFileVersion(val fileSize: Long, val modifiedAt: Long) {
+    companion object {
+        internal fun read(file: File): ComicLabProgressFileVersion? = try {
+            val attributes = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+            if (attributes.isRegularFile) {
+                ComicLabProgressFileVersion(attributes.size(), attributes.lastModifiedTime().toMillis())
+            } else {
+                null
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+}
+
+internal enum class ProgressImportResult {
+    RESTORED,
+    LOCAL_PROGRESS_KEPT,
+    SKIPPED
+}
+
 data class ComicLabMangaProgress(
     val path: String,
     val position: Int,
     val offset: Int,
     val coveredPosition: Int? = null,
-    val totalCount: Int? = null
+    val totalCount: Int? = null,
+    val fileVersion: ComicLabProgressFileVersion? = null
 )
 
 data class ComicLabEbookProgress(
@@ -35,7 +63,8 @@ data class ComicLabEbookProgress(
     val chapterIndex: Int,
     val scrollFraction: Float,
     val coordinateVersion: Int = 2,
-    val chapterCount: Int? = null
+    val chapterCount: Int? = null,
+    val fileVersion: ComicLabProgressFileVersion? = null
 )
 
 data class ComicLabAppSettings(
@@ -121,6 +150,8 @@ object ComicLabConfigurationJson {
                             .put("offset", item.offset)
                             .put("coveredPosition", item.coveredPosition)
                             .put("totalCount", item.totalCount)
+                            .put("fileSize", item.fileVersion?.fileSize)
+                            .put("modifiedAt", item.fileVersion?.modifiedAt)
                     )
                 }
             })
@@ -133,6 +164,8 @@ object ComicLabConfigurationJson {
                             .put("scrollFraction", item.scrollFraction.toDouble())
                             .put("coordinateVersion", item.coordinateVersion)
                             .put("chapterCount", item.chapterCount)
+                            .put("fileSize", item.fileVersion?.fileSize)
+                            .put("modifiedAt", item.fileVersion?.modifiedAt)
                     )
                 }
             })
@@ -246,7 +279,7 @@ object ComicLabConfigurationJson {
             } else {
                 val coveredPosition = obj.requiredInt("coveredPosition")?.takeIf { it >= position && it >= 0 }
                 val totalCount = obj.requiredInt("totalCount")?.takeIf { it > 0 }
-                mangaReadingProgress += ComicLabMangaProgress(path, position, offset, coveredPosition, totalCount)
+                mangaReadingProgress += ComicLabMangaProgress(path, position, offset, coveredPosition, totalCount, obj.progressFileVersion())
             }
         }.also { skippedEntries += it }
 
@@ -259,7 +292,8 @@ object ComicLabConfigurationJson {
             } else {
                 val chapterCount = obj.requiredInt("chapterCount")?.takeIf { it > 0 }
                 ebookReadingProgress += ComicLabEbookProgress(
-                    path, chapterIndex, scrollFraction, obj.optInt("coordinateVersion", 1).coerceIn(1, 2), chapterCount
+                    path, chapterIndex, scrollFraction, obj.optInt("coordinateVersion", 1).coerceIn(1, 2), chapterCount,
+                    obj.progressFileVersion()
                 )
             }
         }.also { skippedEntries += it }
@@ -389,6 +423,17 @@ object ComicLabConfigurationJson {
     private fun JSONObject.requiredLong(key: String): Long? {
         val value = opt(key)
         return (value as? Number)?.toLong()
+    }
+
+    private fun JSONObject.progressFileVersion(): ComicLabProgressFileVersion? {
+        fun integerLong(key: String): Long? = when (val value = opt(key)) {
+            is Int -> value.toLong()
+            is Long -> value
+            else -> null
+        }
+        val size = integerLong("fileSize")?.takeIf { it >= 0 } ?: return null
+        val modifiedAt = integerLong("modifiedAt") ?: return null
+        return ComicLabProgressFileVersion(size, modifiedAt)
     }
 
     private fun JSONObject.requiredInt(key: String): Int? {

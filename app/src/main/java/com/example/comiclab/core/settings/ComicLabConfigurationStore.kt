@@ -10,7 +10,6 @@ import com.example.comiclab.core.store.FavoritePathStore
 import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.core.store.ReaderProgressStore
 import com.example.comiclab.core.store.ReadingHistoryStore
-import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.ebook.ReaderFileDetector
 import java.io.File
 import java.io.InterruptedIOException
@@ -208,6 +207,17 @@ object ComicLabConfigurationStore {
         var restoredEntries = 0
         var preservedReadingProgressEntries = 0
 
+        fun countProgress(result: ProgressImportResult) {
+            when (result) {
+                ProgressImportResult.RESTORED -> restoredEntries++
+                ProgressImportResult.LOCAL_PROGRESS_KEPT -> {
+                    preservedReadingProgressEntries++
+                    skippedEntries++
+                }
+                ProgressImportResult.SKIPPED -> skippedEntries++
+            }
+        }
+
         val favoriteComics = configuration.favoriteComics.mapNotNull { item ->
             val file = File(item.path)
             if (!file.isFile || !ReaderFileDetector.isSupported(file)) {
@@ -273,56 +283,33 @@ object ComicLabConfigurationStore {
         restoredEntries += retainedBookcases
         skippedEntries += bookcaseDirectories.size - retainedBookcases
 
-        // 配置没有单本进度更新时间，导入只补本地空缺，避免旧备份回退当前进度。
-        val mangaPaths = mutableSetOf<String>()
-        val lastMangaProgressByPath = configuration.mangaReadingProgress.associateBy { File(it.path).absolutePath }
+        // 只在文件版本匹配且本地缺少进度时恢复。旧配置未记录文件版本的进度也计入跳过。
+        val mangaByKey = linkedMapOf<String, ComicLabMangaProgress>()
         configuration.mangaReadingProgress.forEach { item ->
-            val file = File(item.path)
-            if (!file.isFile || !ReaderFileDetector.isSupported(file) || ReaderFileDetector.isEbook(file)) {
+            val file = versionedMangaFile(item)
+            if (file == null) {
                 skippedEntries++
                 return@forEach
             }
-            val path = file.absolutePath
-            if (!mangaPaths.add(path)) {
-                skippedEntries++
-                return@forEach
-            }
-            if (ReaderProgressStore.restoreReadingProgressIfMissing(context, file, lastMangaProgressByPath.getValue(path))) {
-                restoredEntries++
-            } else {
-                preservedReadingProgressEntries++
-                skippedEntries++
-            }
+            val key = ReaderProgressStore.readerArchiveKey(file, checkNotNull(item.fileVersion))
+            if (mangaByKey.put(key, item) != null) skippedEntries++
+        }
+        mangaByKey.forEach { (key, item) ->
+            countProgress(ReaderProgressStore.restoreReadingProgressIfMissing(context, key, item))
         }
 
-        val ebookIdentities = mutableSetOf<String>()
-        val ebookIdentityHadLocalProgress = mutableMapOf<String, Boolean>()
+        val ebookByIdentity = linkedMapOf<String, ComicLabEbookProgress>()
         configuration.ebookReadingProgress.forEach { item ->
-            val file = File(item.path)
-            if (!file.isFile || !ReaderFileDetector.isEbook(file)) {
+            val file = versionedEbookFile(item)
+            if (file == null) {
                 skippedEntries++
                 return@forEach
             }
-            val identity = EbookProgressStore.fileIdentity(file)
-            val hadLocalProgress = ebookIdentityHadLocalProgress.getOrPut(identity) {
-                EbookProgressStore.load(context, file) != null
-            }
-            if (hadLocalProgress) {
-                if (ebookIdentities.add(identity)) preservedReadingProgressEntries++
-                skippedEntries++
-                return@forEach
-            }
-            EbookProgressStore.save(
-                context,
-                file,
-                EbookProgress(
-                    chapterIndex = item.chapterIndex,
-                    scrollFraction = item.scrollFraction,
-                    coordinateVersion = item.coordinateVersion
-                ),
-                chapterCount = item.chapterCount
-            )
-            if (ebookIdentities.add(identity)) restoredEntries++ else skippedEntries++
+            val identity = EbookProgressStore.fileIdentity(file, checkNotNull(item.fileVersion))
+            if (ebookByIdentity.put(identity, item) != null) skippedEntries++
+        }
+        ebookByIdentity.forEach { (identity, item) ->
+            countProgress(EbookProgressStore.restoreReadingProgressIfMissing(context, File(item.path), identity, item))
         }
 
         if (applyAppSettings) restoredEntries += AppSettings.applySnapshot(context, configuration.appSettings)
@@ -349,17 +336,30 @@ object ComicLabConfigurationStore {
 
         configuration.mangaReadingProgress
             .asSequence()
-            .map { File(it.path) }
-            .filter { it.isFile && ReaderFileDetector.isSupported(it) && !ReaderFileDetector.isEbook(it) }
+            .mapNotNull { item -> versionedMangaFile(item) }
             .distinctBy { it.absolutePath }
             .forEach { MangaReaderActivity.savedReadingProgress(context, it) }
 
         configuration.ebookReadingProgress
             .asSequence()
-            .map { File(it.path) }
-            .filter { it.isFile && ReaderFileDetector.isEbook(it) }
+            .mapNotNull { item -> versionedEbookFile(item) }
             .distinctBy { EbookProgressStore.fileIdentity(it) }
             .forEach { EbookProgressStore.load(context, it) }
+    }
+
+    private fun versionedMangaFile(item: ComicLabMangaProgress): File? {
+        val version = item.fileVersion ?: return null
+        val file = File(item.path)
+        return file.takeIf {
+            ReaderFileDetector.isSupported(it) && !ReaderFileDetector.isEbook(it) &&
+                ComicLabProgressFileVersion.read(it) == version
+        }
+    }
+
+    private fun versionedEbookFile(item: ComicLabEbookProgress): File? {
+        val version = item.fileVersion ?: return null
+        val file = File(item.path)
+        return file.takeIf { ReaderFileDetector.isEbook(it) && ComicLabProgressFileVersion.read(it) == version }
     }
 
 }

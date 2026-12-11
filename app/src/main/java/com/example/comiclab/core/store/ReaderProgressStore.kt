@@ -5,6 +5,8 @@ import com.example.comiclab.core.nas.NasCachedArchiveStore
 import android.content.SharedPreferences
 import com.example.comiclab.core.archive.ArchiveFormatDetector
 import com.example.comiclab.core.settings.ComicLabMangaProgress
+import com.example.comiclab.core.settings.ComicLabProgressFileVersion
+import com.example.comiclab.core.settings.ProgressImportResult
 import java.io.File
 import java.util.WeakHashMap
 
@@ -43,6 +45,8 @@ object ReaderProgressStore {
 
         fun apply(): Boolean = finish(commit = false)
 
+        internal fun applyIf(canPersist: () -> Boolean): Boolean = finish(commit = false, canPersist = canPersist)
+
         fun commit(): Boolean = finish(commit = true)
 
         internal fun redirectTo(archiveKey: String) {
@@ -54,14 +58,14 @@ object ReaderProgressStore {
             mergeWithExisting = true
         }
 
-        private fun finish(commit: Boolean): Boolean = synchronized(writeLock) writer@{
+        private fun finish(commit: Boolean, canPersist: (() -> Boolean)? = null): Boolean = synchronized(writeLock) writer@{
             synchronized(stateLock) {
                 if (this !in pendingWrites) return@writer false
                 activeWrite = this
             }
             var saved = false
             try {
-                saved = persist(commit)
+                saved = persist(commit, canPersist)
             } finally {
                 synchronized(stateLock) {
                     val cancelled = pendingWrites.remove(this) == null
@@ -84,7 +88,7 @@ object ReaderProgressStore {
             saved
         }
 
-        private fun persist(commit: Boolean): Boolean {
+        private fun persist(commit: Boolean, canPersist: (() -> Boolean)?): Boolean {
             val progress = progressValue()
             val existing = if (mergeWithExisting) preferences.readProgress(archiveKey) else null
             val keepExisting = existing?.takeUnless { progress.isFurtherThan(it) }
@@ -98,6 +102,7 @@ object ReaderProgressStore {
             if (keepExisting != null && resolved.totalCount == existing.totalCount && !commit) return true
 
             val editor = preferences.edit().putProgress(archiveKey, resolved)
+            if (canPersist?.invoke() == false) return false
             return if (commit) editor.commit() else {
                 editor.apply()
                 true
@@ -281,7 +286,8 @@ object ReaderProgressStore {
                     position = resolved.position.coerceAtLeast(0),
                     offset = resolved.offset,
                     coveredPosition = resolved.coveredPosition,
-                    totalCount = resolved.totalCount
+                    totalCount = resolved.totalCount,
+                    fileVersion = ComicLabProgressFileVersion(archive.length, archive.modifiedAt)
                 )
             }
             .sortedBy { it.path }
@@ -301,11 +307,14 @@ object ReaderProgressStore {
 
     internal fun restoreReadingProgressIfMissing(
         context: Context,
-        file: File,
+        key: String,
         progress: ComicLabMangaProgress
-    ): Boolean = synchronized(writeLock) {
+    ): ProgressImportResult = synchronized(writeLock) {
         val prefs = preferences(context)
-        val key = readerArchiveKey(file)
+        val expected = progress.fileVersion ?: return@synchronized ProgressImportResult.SKIPPED
+        val file = File(progress.path)
+        fun matchesVersion() = ComicLabProgressFileVersion.read(file) == expected
+        if (!matchesVersion()) return@synchronized ProgressImportResult.SKIPPED
         val write = synchronized(stateLock) {
             if (pendingResumeProgress[key]?.value != null ||
                 (prefs.contains(positionKey(key)) && prefs.contains(offsetKey(key)))
@@ -322,7 +331,11 @@ object ReaderProgressStore {
                 )
             }
         }
-        write?.apply() == true
+        when {
+            write == null -> ProgressImportResult.LOCAL_PROGRESS_KEPT
+            write.applyIf(::matchesVersion) -> ProgressImportResult.RESTORED
+            else -> ProgressImportResult.SKIPPED
+        }
     }
 
     fun hasSavedReadingProgress(context: Context, file: File): Boolean {
@@ -679,6 +692,9 @@ object ReaderProgressStore {
 
     internal fun readerArchiveKey(file: File): String =
         "$ARCHIVE_KEY_PREFIX${file.absolutePath}:${file.lastModified()}:${file.length()}"
+
+    internal fun readerArchiveKey(file: File, version: ComicLabProgressFileVersion): String =
+        "$ARCHIVE_KEY_PREFIX${file.absolutePath}:${version.modifiedAt}:${version.fileSize}"
 
     private fun positionKey(archiveKey: String): String = "$archiveKey:position"
 

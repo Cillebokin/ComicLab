@@ -3,6 +3,8 @@ package com.example.comiclab.core.store
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.comiclab.core.settings.ComicLabEbookProgress
+import com.example.comiclab.core.settings.ComicLabProgressFileVersion
+import com.example.comiclab.core.settings.ProgressImportResult
 import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.ebook.EbookReaderProgressMapper
 import com.example.comiclab.ebook.ReaderFileDetector
@@ -58,6 +60,28 @@ object EbookProgressStore {
         PrefsGateway.open(context, PREFS_NAME).edit()
             .putProgress(progressKey(file), file, progress.normalized(), chapterCount)
             .apply()
+    }
+
+    @Synchronized
+    internal fun restoreReadingProgressIfMissing(
+        context: Context,
+        file: File,
+        identity: String,
+        progress: ComicLabEbookProgress
+    ): ProgressImportResult {
+        val prefs = PrefsGateway.open(context, PREFS_NAME)
+        val expected = progress.fileVersion ?: return ProgressImportResult.SKIPPED
+        fun matchesVersion() =
+            ComicLabProgressFileVersion.read(file) == expected && fileIdentity(file, expected) == identity
+
+        if (!matchesVersion()) return ProgressImportResult.SKIPPED
+        val key = progressKey(identity)
+        if (prefs.hasProgress(key)) return ProgressImportResult.LOCAL_PROGRESS_KEPT
+        val position = EbookProgress(progress.chapterIndex, progress.scrollFraction, progress.coordinateVersion).normalized()
+        val editor = prefs.edit().putProgress(key, file, position, progress.chapterCount)
+        if (!matchesVersion()) return ProgressImportResult.SKIPPED
+        editor.apply()
+        return ProgressImportResult.RESTORED
     }
 
     @Synchronized
@@ -201,31 +225,33 @@ object EbookProgressStore {
 
     internal fun exportSavedProgress(context: Context, knownFiles: Collection<File>): List<ComicLabEbookProgress> {
         val snapshot = PrefsGateway.open(context, PREFS_NAME).all
-        val filesByKey = linkedMapOf<String, File>()
+        val filesByKey = linkedMapOf<String, Pair<File, ComicLabProgressFileVersion>>()
+
+        fun addFile(file: File, storedPathKey: String? = null) {
+            if (!ReaderFileDetector.isEbook(file)) return
+            val version = ComicLabProgressFileVersion.read(file) ?: return
+            val key = progressKey(fileIdentity(file, version))
+            if (storedPathKey == null || storedPathKey == keyForPath(key)) {
+                filesByKey.putIfAbsent(key, file to version)
+            }
+        }
 
         // Old records only have a hash. History and favorites can still identify those books.
-        knownFiles.filter(ReaderFileDetector::isEbook).forEach { file ->
-            filesByKey.putIfAbsent(progressKey(file), file)
-        }
+        knownFiles.forEach { addFile(it) }
         snapshot.forEach { (storageKey, path) ->
-            if (path !is String || !isPathKey(storageKey)) {
-                return@forEach
-            }
-
-            val file = File(path)
-            if (!ReaderFileDetector.isEbook(file)) return@forEach
-            val key = progressKey(file)
-            if (storageKey == keyForPath(key)) filesByKey.putIfAbsent(key, file)
+            if (path is String && isPathKey(storageKey)) addFile(File(path), storageKey)
         }
 
-        return filesByKey.mapNotNull { (key, file) ->
+        return filesByKey.mapNotNull { (key, entry) ->
+            val (file, version) = entry
             val progress = snapshot.readProgress(key) ?: return@mapNotNull null
             ComicLabEbookProgress(
                 path = file.absolutePath,
                 chapterIndex = progress.chapterIndex,
                 scrollFraction = progress.scrollFraction,
                 coordinateVersion = progress.coordinateVersion,
-                chapterCount = snapshot.readChapterCount(key)
+                chapterCount = snapshot.readChapterCount(key),
+                fileVersion = version
             )
         }.sortedBy { it.path }
     }
@@ -260,6 +286,9 @@ object EbookProgressStore {
             .remove(keyForChapterCount(key))
 
     fun fileIdentity(file: File): String = fileIdentity(file, file.length(), file.lastModified())
+
+    internal fun fileIdentity(file: File, version: ComicLabProgressFileVersion): String =
+        fileIdentity(file, version.fileSize, version.modifiedAt)
 
     private fun fileIdentity(file: File, fileSize: Long, modifiedAt: Long): String =
         "${canonicalFile(file).absolutePath}|$fileSize|$modifiedAt"
