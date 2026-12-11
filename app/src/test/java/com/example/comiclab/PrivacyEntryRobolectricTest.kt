@@ -8,11 +8,13 @@ import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
+import androidx.core.view.descendants
 import com.example.comiclab.core.nas.NasShareStore
 import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.core.transfer.FileOperationProgress
@@ -408,6 +410,113 @@ class PrivacyEntryRobolectricTest {
         verifyMarkDuringPaste(markDestination = true)
 
     @Test fun delayedPrivacyMarkCanCommitDuringAnUnrelatedPaste() = verifyMarkDuringPaste(markDestination = false)
+
+    @Test fun newFolderShowsAReasonForAReservedPrivateNameAndAnInvalidPath() {
+        val root = root()
+        val destination = File(root, "ordinary destination").apply { check(mkdir()) }
+        val reserved = File(destination, "former private shelf").apply { check(mkdir()) }
+        val source = File(root, "comic.cbz").apply { writeText("ordinary content") }
+        assertTrue(PrivacyStore.addPrivacyDirectory(app, reserved))
+        assertTrue(reserved.delete())
+
+        withMain(destination) { activity ->
+            activity.beginFileTransferForTest(source, FileTransferMode.COPY)
+            val namesAndMessages = listOf(
+                reserved.name to R.string.privacy_operation_denied,
+                "../${destination.name}/${reserved.name}" to R.string.create_directory_name_invalid
+            )
+            for ((name, message) in namesAndMessages) {
+                val dialog = newFolderDialog(activity, name)
+                assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                idle()
+                assertEquals(activity.getString(message), ShadowToast.getTextOfLatestToast())
+                assertFalse(reserved.exists())
+                assertEquals(setOf(reserved.canonicalPath), PrivacyStore.privacyDirectories(app))
+            }
+        }
+    }
+
+    @Test fun dismissedNewFolderDialogIgnoresALateConfirmation() {
+        val root = root()
+        val target = File(root, "stale folder")
+        val source = File(root, "comic.cbz").apply { writeText("ordinary content") }
+        withMain(root) { activity ->
+            activity.beginFileTransferForTest(source, FileTransferMode.COPY)
+            val dialog = newFolderDialog(activity, target.name)
+            val confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            dialog.dismiss()
+            idle()
+
+            val previousToast = ShadowToast.getTextOfLatestToast()
+            assertTrue(confirm.performClick())
+            idle()
+            assertFalse(target.exists())
+            assertEquals(previousToast, ShadowToast.getTextOfLatestToast())
+        }
+    }
+
+    @Test fun locatingAFileClosesTheNewFolderDialogOnlyWhenTheDirectoryChanges() {
+        val root = root()
+        val first = File(root, "first").apply { check(mkdir()) }
+        val second = File(root, "second").apply { check(mkdir()) }
+        val firstComic = File(first, "first.cbz").apply { writeText("comic") }
+        val secondComic = File(second, "second.cbz").apply { writeText("comic") }
+        withMain(first) { activity ->
+            activity.beginFileTransferForTest(firstComic, FileTransferMode.COPY)
+            val folderName = "new shelf"
+            val oldDialog = newFolderDialog(activity, folderName)
+            val oldConfirm = oldDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            fun locate(comic: File) {
+                val intent = Intent().putExtra(MainActivity.EXTRA_CENTER_TARGET_PATH, comic.path)
+                ReflectionHelpers.callInstanceMethod<Unit>(activity, "onNewIntent",
+                    ReflectionHelpers.ClassParameter.from(Intent::class.java, intent))
+                awaitDirectory(activity)
+            }
+
+            locate(firstComic)
+            assertTrue(oldDialog.isShowing)
+            locate(secondComic)
+            assertEquals(second.canonicalPath, activity.currentPathForTest)
+            assertFalse(oldDialog.isShowing)
+
+            val previousToast = ShadowToast.getTextOfLatestToast()
+            assertTrue(oldConfirm.performClick())
+            idle()
+            assertFalse(File(first, folderName).exists())
+            assertFalse(File(second, folderName).exists())
+            assertEquals(previousToast, ShadowToast.getTextOfLatestToast())
+
+            val newDialog = newFolderDialog(activity, folderName)
+            assertTrue(newDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            awaitDirectory(activity)
+            assertTrue(File(second, folderName).isDirectory)
+            assertFalse(File(first, folderName).exists())
+        }
+    }
+
+    @Test fun directoryReloadClosesTheNewFolderDialogWhenItFallsBackToRoot() {
+        val root = root()
+        val directory = File(root, "removed directory").apply { check(mkdir()) }
+        val source = File(root, "comic.cbz").apply { writeText("comic") }
+        withMain(directory) { activity ->
+            activity.beginFileTransferForTest(source, FileTransferMode.COPY)
+            val dialog = newFolderDialog(activity, "stale folder")
+            assertTrue(directory.delete())
+
+            activity.loadCurrentDirectoryForTest()
+            awaitDirectory(activity)
+            assertEquals(root.canonicalPath, File(activity.currentPathForTest).canonicalPath)
+            assertFalse(dialog.isShowing)
+        }
+    }
+
+    private fun newFolderDialog(activity: MainActivity, name: String): AlertDialog {
+        assertTrue(activity.findViewById<View>(R.id.btnCreateTransferDirectory).performClick())
+        val dialog = ShadowDialog.getLatestDialog() as AlertDialog
+        checkNotNull(dialog.findViewById<ViewGroup>(android.R.id.content)).descendants
+            .filterIsInstance<EditText>().single().setText(name)
+        return dialog
+    }
 
     @Test fun queuedPrivacyMarkFromDestroyedBrowserKeepsNewBrowsersPendingCut() {
         val root = root()

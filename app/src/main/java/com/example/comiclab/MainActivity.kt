@@ -248,7 +248,7 @@ class MainActivity : AppCompatActivity() {
         directoryLoadGeneration = directoryLoadGeneration,
         sortOrderProvider = { sortAndSearchController.currentDirectorySortOrder() },
         currentPathProvider = { currentPath },
-        applyResolvedPath = { path -> currentPath = path },
+        applyResolvedPath = ::applyCurrentPath,
         notifyListChanged = { notifyListChanged() },
         onDirectoryDisplayed = { path -> onDirectoryDisplayed(path) }
     )
@@ -1311,16 +1311,20 @@ class MainActivity : AppCompatActivity() {
     private fun dismissOrganizeUi() {
         organizeMenu?.dismiss()
         organizeMenu = null
-        createFolderDialog?.let { dialog ->
-            if (dialog.isShowing) dialog.window?.decorView?.visibility = View.INVISIBLE
-            dialog.dismiss()
-        }
-        createFolderDialog = null
+        dismissCreateFolderDialog()
         comicOrganizeController.onPrivacyScopeChanged()
     }
 
+    private fun dismissCreateFolderDialog() {
+        val dialog = createFolderDialog ?: return
+        createFolderDialog = null
+        if (dialog.isShowing) dialog.window?.decorView?.visibility = View.INVISIBLE
+        dialog.dismiss()
+    }
+
     private fun showCreateDirectoryDialog() {
-        val parentDirectory = File(currentPath)
+        val parentPath = currentPath
+        val parentDirectory = File(parentPath)
         if (!parentDirectory.isDirectory || !canUseBrowserItem(parentDirectory)) {
             showMessage(getString(R.string.message_invalid_directory))
             return
@@ -1338,13 +1342,15 @@ class MainActivity : AppCompatActivity() {
         createFolderDialog = AlertDialog.Builder(this)
             .setTitle(R.string.create_directory_name)
             .setView(input)
-            .setPositiveButton(R.string.confirm) { _, _ ->
+            .setPositiveButton(R.string.confirm) { dialog, _ ->
+                val activeDialog = createFolderDialog ?: return@setPositiveButton
+                if (dialog !== activeDialog || !activeDialog.isShowing || currentPath != parentPath) {
+                    return@setPositiveButton
+                }
                 val name = input.text?.toString().orEmpty()
                 val inSameMode = if (privateMode) PrivacySessionManager.isCurrentSession(epoch)
                     else !PrivacySessionManager.isInPrivacySpace
-                if (inSameMode && canUseBrowserItem(parentDirectory) &&
-                    canUseBrowserItem(File(parentDirectory, name.trim()))
-                ) createDirectory(parentDirectory, name)
+                if (inSameMode && canUseBrowserItem(parentDirectory)) createDirectory(parentDirectory, name)
             }
             .setNegativeButton(android.R.string.cancel, null)
             .createRounded().also { dialog ->
@@ -3760,9 +3766,15 @@ class MainActivity : AppCompatActivity() {
                 else normalScrollState(state)?.let(directoryScrollStateCache::save)
             }
         }
-        currentPath = if (path == PRIVACY_VIRTUAL_ROOT_PATH) path else File(path).absolutePath
+        applyCurrentPath(if (path == PRIVACY_VIRTUAL_ROOT_PATH) path else File(path).absolutePath)
         saveCurrentPath()
         updateFileTransferToolbar()
+    }
+
+    private fun applyCurrentPath(path: String) {
+        if (path == currentPath) return
+        dismissCreateFolderDialog()
+        currentPath = path
     }
 
     private fun saveCurrentPath() {
