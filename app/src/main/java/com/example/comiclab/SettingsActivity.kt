@@ -21,6 +21,7 @@ import com.example.comiclab.core.store.PrefsGateway
 import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.ui.common.createRounded
 import com.example.comiclab.ui.common.SystemBars
+import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import com.example.comiclab.ui.privacy.PrivacyAuthDialogController
 import com.example.comiclab.ui.settings.SettingsSection
 import com.example.comiclab.ui.settings.SettingsSectionAdapter
@@ -1647,7 +1648,9 @@ class SettingsActivity : AppCompatActivity() {
                 }
 
                 progressDialog.dismiss()
-                if (targetFile == null) {
+                if (targetFile == null || !targetFile.isFile ||
+                    PrivacyAccessGuard.resolveLocalPathInMode(this, targetFile, inPrivacySpace = false) != targetFile
+                ) {
                     showMessage(getString(R.string.debug_stress_no_comic_found))
                     return@runOnUiThread
                 }
@@ -1666,9 +1669,9 @@ class SettingsActivity : AppCompatActivity() {
             putExtra(MangaReaderActivity.EXTRA_DEBUG_READER_STRESS_DELAY_MS, DEBUG_STRESS_DELAY_MS)
             putExtra(MangaReaderActivity.EXTRA_DEBUG_READER_STRESS_TRIM_EVERY, DEBUG_STRESS_TRIM_EVERY)
         }
-        showMessage(getString(R.string.debug_stress_starting, file.name))
         try {
             startActivity(intent)
+            showMessage(getString(R.string.debug_stress_starting))
         } catch (_: ActivityNotFoundException) {
             showMessage(getString(R.string.debug_stress_reader_unavailable))
         }
@@ -1688,6 +1691,7 @@ class SettingsActivity : AppCompatActivity() {
         val pending = ArrayDeque<File>().apply {
             add(root)
         }
+        val visitedDirectories = mutableSetOf<File>()
         var visitedFileCount = 0
         var bestFile: File? = null
 
@@ -1695,12 +1699,12 @@ class SettingsActivity : AppCompatActivity() {
             visitedFileCount < MAX_DEBUG_STRESS_SCAN_FILES &&
             SystemClock.elapsedRealtime() - startedAt < MAX_DEBUG_STRESS_SCAN_MS
         ) {
-            val file = pending.removeLast()
-            if (file.name.startsWith(".")) {
-                continue
-            }
+            val candidate = pending.removeLast()
+            if (candidate.name.startsWith(".")) continue
+            val file = PrivacyAccessGuard.resolveLocalPathInMode(this, candidate, inPrivacySpace = false) ?: continue
 
             if (file.isDirectory) {
+                if (!visitedDirectories.add(file)) continue
                 val children = runCatching { file.listFiles() }.getOrNull().orEmpty()
                 children.forEach { child ->
                     pending.add(child)

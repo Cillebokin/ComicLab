@@ -472,7 +472,7 @@
     <string name="debug_stress_scanning">正在扫描较大的漫画文件…</string>
     <string name="debug_stress_no_comic_found">当前路径下没有找到可测试的漫画文件</string>
     <string name="debug_stress_reader_unavailable">当前版本不支持内置压力测试入口</string>
-    <string name="debug_stress_starting">正在启动压力测试：%1$s</string>
+    <string name="debug_stress_starting">正在启动阅读器压测</string>
     <string name="preparing_reading">正在准备阅读…</string>
     <string name="preparing_fast_reading_progress">正在准备快速阅读 %1$d / %2$d  %3$d%%</string>
     <string name="about">关于</string>

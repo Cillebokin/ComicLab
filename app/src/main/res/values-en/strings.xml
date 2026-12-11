@@ -473,7 +473,7 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="debug_stress_scanning">Scanning for a large comic file…</string>
     <string name="debug_stress_no_comic_found">No comic file to test was found in the current path</string>
     <string name="debug_stress_reader_unavailable">The built-in stress test is not available in this version</string>
-    <string name="debug_stress_starting">Starting stress test: %1$s</string>
+    <string name="debug_stress_starting">Starting reader stress test</string>
     <string name="preparing_reading">Preparing reader…</string>
     <string name="preparing_fast_reading_progress">Preparing fast reader %1$d / %2$d  %3$d%%</string>
     <string name="about">About</string>
