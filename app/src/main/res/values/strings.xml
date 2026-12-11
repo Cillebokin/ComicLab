@@ -590,7 +590,7 @@
     <string name="privacy_directory_mark_cleanup_failed">文件夹已删除，隐私标记未能清理。</string>
     <string name="settings_section_privacy">隐私设置</string>
     <string name="privacy_settings_scope">隐私文件夹仅在 ComicLab 内隐藏。</string>
-    <string name="privacy_settings_reset">密码和手势都忘了？在系统设置清除应用数据，漫画原文件保留。</string>
+    <string name="privacy_settings_reset">密码和手势都忘了？在系统设置清除应用数据。收藏、隐私标记等会清除，漫画原文件保留。</string>
     <string name="privacy_credentials_uninitialized">设置 6 位密码和九宫格手势后，即可从本地列表顶部下拉解锁。</string>
     <string name="privacy_credentials_ready">已设置密码和手势</string>
     <string name="privacy_credentials_recoverable">手势数据异常，请验证 6 位密码后重设手势。</string>

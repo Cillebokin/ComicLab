@@ -25,6 +25,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.*
@@ -356,6 +357,42 @@ class PrivacyEntryRobolectricTest {
                 blocked.findViewById<TextView>(android.R.id.message).text.toString())
             assertNull(blocked.findViewById<View>(R.id.inputPrivacyPin))
             assertFalse(PrivacySessionManager.isUnlocked)
+        }
+    }
+
+    @Test fun markingFromTheDirectoryMenuKeepsTheBrowserResponsiveDuringExport() {
+        val root = root()
+        val directory = File(root, "pending private shelf").apply { check(mkdir()) }
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        val exporter = Executors.newSingleThreadExecutor()
+        val writing = CountDownLatch(1)
+        val finishWriting = CountDownLatch(1)
+        val export = exporter.submit {
+            PrivacyStore.withStableDirectoryAdditions {
+                writing.countDown()
+                check(finishWriting.await(10, TimeUnit.SECONDS))
+            }
+        }
+        try {
+            assertTrue(writing.await(10, TimeUnit.SECONDS))
+            withMain(root) { activity ->
+                assertTrue(privacyDirectoryAction(activity, directory).performClick())
+                assertFalse(export.isDone)
+                assertTrue(listedFiles(activity).contains(directory))
+                assertTrue(PrivacyStore.privacyDirectories(app).isEmpty())
+
+                finishWriting.countDown()
+                export.get(10, TimeUnit.SECONDS)
+                val markExecutor = ReflectionHelpers.getField<ExecutorService>(activity, "privacyMarkExecutor")
+                markExecutor.submit {}.get(10, TimeUnit.SECONDS)
+                idle()
+                awaitDirectory(activity)
+                assertEquals(setOf(directory.canonicalPath), PrivacyStore.privacyDirectories(app))
+                assertFalse(listedFiles(activity).contains(directory))
+            }
+        } finally {
+            finishWriting.countDown()
+            exporter.shutdownNow()
         }
     }
 

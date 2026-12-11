@@ -10,6 +10,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import kotlin.math.abs
@@ -34,6 +35,7 @@ internal object PrivacyStore {
     private val random = SecureRandom()
 
     private val lock = Any()
+    private val directoryAdditionLock = ReentrantLock(true)
     private val writer = Executors.newSingleThreadExecutor { task ->
         Thread(task, "ComicLabPrivacyStore").apply { isDaemon = true }
     }
@@ -81,15 +83,18 @@ internal object PrivacyStore {
         if (initialPath != null) values[KEY_PRIVACY_DIRECTORIES] = setOf(initialPath)
 
         return {
-            writeToStore {
-                val preferences = PrefsGateway.open(context, PREFS_NAME)
-                if (!canCommit() || readCredentials(preferences).state != CredentialState.UNINITIALIZED) {
-                    return@writeToStore false
-                }
-                commitChanges(preferences, values) {
-                    canCommit() && (initialDirectory == null || markablePath(initialDirectory) == initialPath)
+            val persist = {
+                writeToStore {
+                    val preferences = PrefsGateway.open(context, PREFS_NAME)
+                    if (!canCommit() || readCredentials(preferences).state != CredentialState.UNINITIALIZED) {
+                        return@writeToStore false
+                    }
+                    commitChanges(preferences, values) {
+                        canCommit() && (initialDirectory == null || markablePath(initialDirectory) == initialPath)
+                    }
                 }
             }
+            if (initialPath == null) persist() else withStableDirectoryAdditions(persist)
         }
     }
 
@@ -163,9 +168,11 @@ internal object PrivacyStore {
         }
     }
 
-    fun addPrivacyDirectory(context: Context, directory: File): Boolean {
+    fun addPrivacyDirectory(context: Context, directory: File, canCommit: () -> Boolean = { true }): Boolean {
         val path = markablePath(directory) ?: return false
-        return updatePaths(context) { it + path } != null
+        return withStableDirectoryAdditions {
+            updatePaths(context, canCommit = { canCommit() && markablePath(directory) == path }) { it + path } != null
+        }
     }
 
     private fun markablePath(directory: File): String? {
@@ -229,6 +236,16 @@ internal object PrivacyStore {
     /** 只在此执行短暂的文件系统操作，使其与隐私标记更新互斥。 */
     internal fun <T> withStableDirectoryMarks(action: () -> T): T = synchronized(lock, action)
 
+    /** 将配置写出与新增标记排序。等待外部输出时不占用偏好锁或写入线程。 */
+    internal fun <T> withStableDirectoryAdditions(action: () -> T): T {
+        directoryAdditionLock.lockInterruptibly()
+        try {
+            return action()
+        } finally {
+            directoryAdditionLock.unlock()
+        }
+    }
+
     // 两个子树查询用于拦截文件操作，路径无法确认时也需要拦截。
     fun containsPrivacyDescendant(context: Context, directoryPath: String): Boolean {
         val path = resolveCanonicalPath(directoryPath) ?: return true
@@ -240,13 +257,17 @@ internal object PrivacyStore {
         return privacyDirectories(context).any { BookcaseFolderPaths.isPathInDirectory(it, path) }
     }
 
-    private fun updatePaths(context: Context, change: (Set<String>) -> Set<String>): Int? =
+    private fun updatePaths(
+        context: Context,
+        canCommit: () -> Boolean = { true },
+        change: (Set<String>) -> Set<String>
+    ): Int? =
         writeToStore {
             val preferences = PrefsGateway.open(context, PREFS_NAME)
             val previous = readPaths(preferences)
             val next = change(previous)
             if (previous == next) return@writeToStore 0
-            if (!commitChanges(preferences, mapOf(KEY_PRIVACY_DIRECTORIES to next))) {
+            if (!commitChanges(preferences, mapOf(KEY_PRIVACY_DIRECTORIES to next), canCommit)) {
                 return@writeToStore null
             }
             abs(next.size - previous.size)

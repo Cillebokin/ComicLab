@@ -592,7 +592,7 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="privacy_directory_mark_cleanup_failed">The folder was deleted, but its privacy marks could not be cleared.</string>
     <string name="settings_section_privacy">Privacy settings</string>
     <string name="privacy_settings_scope">Folders are hidden only in ComicLab.</string>
-    <string name="privacy_settings_reset">Forgot both your PIN and pattern? Clear app data in system settings. Original comic files stay.</string>
+    <string name="privacy_settings_reset">Forgot both PIN and pattern? Clear app data in system settings. Favorites and privacy marks are cleared. Comic files stay.</string>
     <string name="privacy_credentials_uninitialized">Set a 6-digit PIN and a pattern to unlock Privacy Space by pulling down from the top of the local list.</string>
     <string name="privacy_credentials_ready">PIN and pattern set</string>
     <string name="privacy_credentials_recoverable">The pattern is unavailable. Verify your 6-digit PIN to set a new pattern.</string>

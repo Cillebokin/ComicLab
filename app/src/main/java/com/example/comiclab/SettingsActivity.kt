@@ -1,7 +1,6 @@
 package com.example.comiclab
 
 import com.example.comiclab.core.settings.ComicLabConfigurationStore
-import com.example.comiclab.core.settings.ComicLabConfigurationJson
 import com.example.comiclab.core.nas.NasShareConnectionTester
 import com.example.comiclab.core.nas.NasShareArchiveDownloader
 import com.example.comiclab.core.nas.NasSharePasswordRequiredException
@@ -1542,15 +1541,9 @@ class SettingsActivity : AppCompatActivity() {
         val appContext = applicationContext
         configurationExecutor.execute {
             try {
-                val json = ComicLabConfigurationJson.encode(
-                    ComicLabConfigurationStore.export(appContext)
-                )
-                val outputStream = appContext.contentResolver.openOutputStream(uri)
-                    ?: error(appContext.getString(R.string.configuration_open_output_failed))
-                outputStream.use { stream ->
-                    stream.writer(Charsets.UTF_8).use { writer ->
-                        writer.write(json)
-                    }
+                ComicLabConfigurationStore.writeExport(appContext) {
+                    appContext.contentResolver.openOutputStream(uri)
+                        ?: error(appContext.getString(R.string.configuration_open_output_failed))
                 }
                 runOnUiThread {
                     if (destroyed) {

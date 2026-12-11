@@ -1,10 +1,12 @@
 package com.example.comiclab.core.settings
 
+import android.net.Uri
 import com.example.comiclab.core.store.ReaderProgressStore
 
 import androidx.appcompat.app.AppCompatDelegate
 import com.example.comiclab.AppSettings
 import com.example.comiclab.MangaReaderActivity
+import com.example.comiclab.SettingsActivity
 import com.example.comiclab.core.settings.ComicLabAppSettings
 import com.example.comiclab.core.settings.ComicLabConfiguration
 import com.example.comiclab.core.settings.ComicLabEbookProgress
@@ -19,8 +21,16 @@ import com.example.comiclab.core.store.PrivacyStore
 import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.core.settings.ComicLabConfigurationStore
 import com.example.comiclab.ebook.EbookProgress
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -29,9 +39,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter.from
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -160,6 +174,164 @@ class ComicLabConfigurationStoreRobolectricTest {
             }
             preferenceNames.forEach { assertEquals(savedPreferences[it], context.getSharedPreferences(it, 0).all) }
         } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun settingsExportUsesNewPrivacyMarkAddedWhileOpeningDestination() {
+        val root = tempDirectory("comiclab-config-export-race")
+        try {
+            val newPrivateDirectory = File(root, "newly-hidden-shelf").apply { check(mkdir()) }
+            val privateComic = File(newPrivateDirectory, "hidden.cbz").apply { writeText("fixture") }
+            val ordinaryComic = File(root, "ordinary.cbz").apply { writeText("fixture") }
+            listOf(privateComic, ordinaryComic).forEach {
+                FavoriteComicStore.record(context, it)
+                ReadingHistoryStore.record(context, it)
+            }
+            assertEquals(2, ComicLabConfigurationStore.export(context).favoriteComics.size)
+
+            val uri = Uri.parse("content://configuration.fixture/export.json")
+            val openingDestination = CountDownLatch(1)
+            val finishOpening = CountDownLatch(1)
+            val output = ByteArrayOutputStream()
+            shadowOf(context.contentResolver).registerOutputStreamSupplier(uri) {
+                openingDestination.countDown()
+                check(finishOpening.await(10, TimeUnit.SECONDS))
+                output
+            }
+
+            Robolectric.buildActivity(SettingsActivity::class.java).setup().use { controller ->
+                val activity = controller.get()
+                ReflectionHelpers.callInstanceMethod<Unit>(activity, "exportConfiguration", from(Uri::class.java, uri))
+                try {
+                    assertTrue(openingDestination.await(10, TimeUnit.SECONDS))
+                    assertTrue(PrivacyStore.addPrivacyDirectory(context, newPrivateDirectory))
+                    assertEquals(0, output.size())
+                } finally {
+                    finishOpening.countDown()
+                }
+                val executor = ReflectionHelpers.getField<ExecutorService>(activity, "configurationExecutor")
+                executor.submit {}.get(10, TimeUnit.SECONDS)
+            }
+
+            val json = output.toString(Charsets.UTF_8.name())
+            val exported = ComicLabConfigurationJson.decode(json).configuration
+            assertEquals(listOf(ordinaryComic.path), exported.favoriteComics.map { it.path })
+            assertEquals(listOf(ordinaryComic.path), exported.readingHistory.map { it.path })
+            assertFalse(json.contains(newPrivateDirectory.name))
+            assertEquals(2, FavoriteComicStore.items(context).size)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun newPrivacyMarkWaitsUntilConfigurationDestinationCloses() = checkMarkWaitsForExport { directory ->
+        PrivacyStore.addPrivacyDirectory(context, directory)
+    }
+
+    @Test
+    fun initialPrivacyMarkWaitsUntilConfigurationDestinationCloses() = checkMarkWaitsForExport { directory ->
+        PrivacyStore.initializeCredentials(context, "123456", listOf(0, 1, 2, 5), directory)
+    }
+
+    private fun checkMarkWaitsForExport(mark: (File) -> Boolean) {
+        val root = tempDirectory("comiclab-config-publish-race")
+        val executor = Executors.newFixedThreadPool(3)
+        val startWriting = CountDownLatch(1)
+        val allowWrite = CountDownLatch(1)
+        val startClosing = CountDownLatch(1)
+        val allowClose = CountDownLatch(1)
+        val markRequested = CountDownLatch(1)
+        val received = ByteArrayOutputStream()
+        try {
+            val directory = File(root, "newly-hidden-shelf").apply { check(mkdir()) }
+            val comic = File(directory, "comic.cbz").apply { writeText("fixture") }
+            FavoriteComicStore.record(context, comic)
+            val destination = object : OutputStream() {
+                override fun write(value: Int) = received.write(value)
+
+                override fun write(bytes: ByteArray) {
+                    startWriting.countDown()
+                    check(allowWrite.await(10, TimeUnit.SECONDS))
+                    received.write(bytes)
+                }
+
+                override fun close() {
+                    startClosing.countDown()
+                    check(allowClose.await(10, TimeUnit.SECONDS))
+                }
+            }
+            val export = executor.submit { ComicLabConfigurationStore.writeExport(context) { destination } }
+            assertTrue(startWriting.await(10, TimeUnit.SECONDS))
+
+            val addMark = executor.submit<Boolean> {
+                markRequested.countDown()
+                mark(directory)
+            }
+            assertTrue(markRequested.await(10, TimeUnit.SECONDS))
+            assertThrows(TimeoutException::class.java) { addMark.get(500, TimeUnit.MILLISECONDS) }
+            assertEquals(0, received.size())
+            allowWrite.countDown()
+            assertTrue(startClosing.await(10, TimeUnit.SECONDS))
+            assertFalse(addMark.isDone)
+
+            val marksDuringWrite = executor.submit<Set<String>> {
+                assertEquals(0L, PrivacyStore.remainingCooldownMs(context))
+                PrivacyStore.privacyDirectories(context)
+            }.get(10, TimeUnit.SECONDS)
+            assertTrue(marksDuringWrite.isEmpty())
+            allowClose.countDown()
+            export.get(10, TimeUnit.SECONDS)
+            assertTrue(addMark.get(10, TimeUnit.SECONDS))
+            assertEquals(setOf(directory.canonicalPath), PrivacyStore.privacyDirectories(context))
+
+            val firstExport = ComicLabConfigurationJson.decode(received.toString(Charsets.UTF_8.name())).configuration
+            assertEquals(listOf(comic.path), firstExport.favoriteComics.map { it.path })
+            val nextExport = ByteArrayOutputStream()
+            ComicLabConfigurationStore.writeExport(context) { nextExport }
+            assertFalse(nextExport.toString(Charsets.UTF_8.name()).contains(directory.name))
+        } finally {
+            allowWrite.countDown()
+            allowClose.countDown()
+            executor.shutdown()
+            check(executor.awaitTermination(10, TimeUnit.SECONDS))
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun exportWriteFailureReleasesWaitingPrivacyMark() {
+        val root = tempDirectory("comiclab-config-write-failure")
+        val executor = Executors.newFixedThreadPool(2)
+        val startWriting = CountDownLatch(1)
+        val failWrite = CountDownLatch(1)
+        try {
+            val destination = object : OutputStream() {
+                override fun write(value: Int) {
+                    startWriting.countDown()
+                    check(failWrite.await(10, TimeUnit.SECONDS))
+                    throw IOException("Write failed")
+                }
+            }
+            val export = executor.submit {
+                assertThrows(IOException::class.java) {
+                    ComicLabConfigurationStore.writeExport(context) { destination }
+                }
+            }
+            assertTrue(startWriting.await(10, TimeUnit.SECONDS))
+            val mark = executor.submit<Boolean> { PrivacyStore.addPrivacyDirectory(context, root) }
+            assertThrows(TimeoutException::class.java) { mark.get(500, TimeUnit.MILLISECONDS) }
+
+            failWrite.countDown()
+            export.get(10, TimeUnit.SECONDS)
+            assertTrue(mark.get(10, TimeUnit.SECONDS))
+            assertEquals(setOf(root.canonicalPath), PrivacyStore.privacyDirectories(context))
+        } finally {
+            failWrite.countDown()
+            executor.shutdown()
+            check(executor.awaitTermination(10, TimeUnit.SECONDS))
             root.deleteRecursively()
         }
     }

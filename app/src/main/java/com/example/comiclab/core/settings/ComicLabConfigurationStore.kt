@@ -13,6 +13,8 @@ import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.ebook.ReaderFileDetector
 import java.io.File
+import java.io.InterruptedIOException
+import java.io.OutputStream
 
 data class ComicLabConfigurationImportSummary(
     // 不含 applyAppSettings=false 时尚未应用的设置，UI 应在应用后追加实际数量。
@@ -24,7 +26,40 @@ data class ComicLabConfigurationImportSummary(
 
 object ComicLabConfigurationStore {
 
-    fun export(context: Context): ComicLabConfiguration {
+    fun export(context: Context): ComicLabConfiguration = export(context, PrivacyStore.privacyDirectories(context))
+
+    internal fun writeExport(context: Context, openOutput: () -> OutputStream) {
+        var marks = PrivacyStore.privacyDirectories(context)
+        fun encode() = ComicLabConfigurationJson.encode(export(context, marks)).toByteArray(Charsets.UTF_8)
+
+        var content = encode()
+        val output = openOutput()
+        var closeHandled = false
+        try {
+            while (true) {
+                val latestMarks = PrivacyStore.withStableDirectoryAdditions {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                    val currentMarks = PrivacyStore.privacyDirectories(context)
+                    if (currentMarks != marks) return@withStableDirectoryAdditions currentMarks
+
+                    closeHandled = true
+                    output.use { it.write(content) }
+                    null
+                } ?: return
+                marks = latestMarks
+                content = encode()
+            }
+        } catch (failure: Throwable) {
+            if (!closeHandled) {
+                runCatching { output.close() }.exceptionOrNull()?.let { closeFailure ->
+                    if (closeFailure !== failure) failure.addSuppressed(closeFailure)
+                }
+            }
+            throw failure
+        }
+    }
+
+    private fun export(context: Context, privateDirectories: Set<String>): ComicLabConfiguration {
         val favoriteComics = FavoriteComicStore.items(context)
         val favoritePaths = FavoritePathStore.items(context)
         val history = ReadingHistoryStore.items(context)
@@ -34,9 +69,6 @@ object ComicLabConfigurationStore {
         val mangaReadingProgress = ReaderProgressStore.exportSavedProgress(context)
         val mangaProgressPaths = mangaReadingProgress.mapTo(hashSetOf()) { it.path }
         val ebookReadingProgress = EbookProgressStore.exportSavedProgress(context, knownFiles)
-        // 一次导出中的各类记录按同一份最新标记判定。
-        val privateDirectories = PrivacyStore.privacyDirectories(context)
-
         fun isPrivatePath(path: String): Boolean =
             privateDirectories.any { BookcaseFolderPaths.isPathInDirectory(path, it) }
 

@@ -176,6 +176,7 @@ class MainActivity : AppCompatActivity() {
     )
     private val latestDirectoryLoadDispatcher = LatestTaskDispatcher(directoryLoadExecutor)
     private val directoryChildCountExecutor = Executors.newSingleThreadExecutor()
+    private val privacyMarkExecutor = Executors.newSingleThreadExecutor()
     private val directoryChildCountCache = DirectoryChildCountCache()
     private val directoryScrollStateCache = DirectoryScrollStateCache()
     private val privacyScrollStateCache = DirectoryScrollStateCache()
@@ -750,6 +751,7 @@ class MainActivity : AppCompatActivity() {
         classifyGeneration.incrementAndGet()
         directoryLoadExecutor.shutdownNow()
         directoryChildCountExecutor.shutdownNow()
+        privacyMarkExecutor.shutdownNow()
         pendingDirectoryChildCountPaths.clear()
         classifyExecutor.shutdownNow()
         fileTransferExecutor.shutdown()
@@ -1457,13 +1459,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyPrivacyDirectoryAction(directory: File, action: Int) {
         val target = PrivacyAccessGuard.resolveLocalPath(directory, allowRoot = false) ?: return
-        fun applyMark() {
-            if (privacyDirectoryAction(target) != action) return
-            val saved = if (action == R.string.privacy_set_directory) {
-                PrivacyStore.addPrivacyDirectory(this, target)
-            } else {
-                PrivacyStore.removePrivacyDirectory(this, target)
-            }
+        fun reportResult(saved: Boolean) {
             if (saved) onPrivacyMarksChanged()
             showMessage(when {
                 !saved -> R.string.privacy_directory_write_failed
@@ -1472,8 +1468,23 @@ class MainActivity : AppCompatActivity() {
                 else -> R.string.privacy_independent_mark_removed
             })
         }
+        fun addMark() {
+            if (privacyDirectoryAction(target) != action) return
+            val context = applicationContext
+            privacyMarkExecutor.execute {
+                val saved = runCatching {
+                    PrivacyStore.addPrivacyDirectory(context, target) {
+                        Environment.isExternalStorageManager() &&
+                            PrivacyAccessGuard.resolveLocalPath(target, allowRoot = false) == target
+                    }
+                }.getOrDefault(false)
+                runOnUiThread { if (!isFinishing && !isDestroyed) reportResult(saved) }
+            }
+        }
         if (action != R.string.privacy_set_directory) {
-            applyMark()
+            if (privacyDirectoryAction(target) == action) {
+                reportResult(PrivacyStore.removePrivacyDirectory(this, target))
+            }
             return
         }
         when (PrivacyStore.credentialState(this)) {
@@ -1481,8 +1492,8 @@ class MainActivity : AppCompatActivity() {
                 onPrivacyMarksChanged()
                 showMessage(R.string.privacy_first_mark_hint)
             }
-            PrivacyStore.CredentialState.READY -> applyMark()
-            PrivacyStore.CredentialState.PIN_ONLY_RECOVERABLE -> privacyAuth.showPinRecoveryPatternFlow(::applyMark)
+            PrivacyStore.CredentialState.READY -> addMark()
+            PrivacyStore.CredentialState.PIN_ONLY_RECOVERABLE -> privacyAuth.showPinRecoveryPatternFlow(::addMark)
             PrivacyStore.CredentialState.CORRUPTED_LOCKED -> privacyAuth.showCorruptedNotice()
         }
     }
