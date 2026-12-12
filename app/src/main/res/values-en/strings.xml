@@ -325,6 +325,7 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="folder_paste_into_source">A folder cannot be pasted into itself or one of its subfolders</string>
     <string name="file_copy_success">File copied</string>
     <string name="file_cut_success">File cut</string>
+    <string name="file_cut_metadata_incomplete">Moved, but some records could not be transferred</string>
     <string name="folder_copy_success">Folder copied</string>
     <string name="folder_cut_success">Folder cut</string>
     <string name="file_transfer_failed">File operation failed</string>

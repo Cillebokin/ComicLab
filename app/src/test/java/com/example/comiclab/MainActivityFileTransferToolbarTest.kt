@@ -1191,6 +1191,11 @@ class MainActivityFileTransferToolbarTest {
         val source = File(storageRoot, "source.cbz").apply { writeText("comic bytes") }
         ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
         prepareBrowserPreferences(destination)
+        val context = RuntimeEnvironment.getApplication()
+        assertEquals(FavoriteComicStore.RecordResult.ADDED, FavoriteComicStore.record(context, source))
+        ReadingHistoryStore.record(context, source)
+        val originalFavorite = FavoriteComicStore.items(context).single()
+        val originalHistory = ReadingHistoryStore.items(context).single()
 
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
@@ -1199,7 +1204,12 @@ class MainActivityFileTransferToolbarTest {
             awaitFileTransfer(activity)
 
             assertFalse(source.exists())
-            assertEquals("comic bytes", File(destination, source.name).readText())
+            val target = File(destination, source.name)
+            assertEquals("comic bytes", target.readText())
+            assertEquals(originalFavorite.copy(file = target, modifiedAt = target.lastModified()),
+                FavoriteComicStore.items(context).single())
+            assertEquals(originalHistory.copy(file = target, modifiedAt = target.lastModified()),
+                ReadingHistoryStore.items(context).single())
             assertEquals(
                 activity.getString(R.string.file_cut_success),
                 ShadowToast.getTextOfLatestToast()
@@ -1208,6 +1218,75 @@ class MainActivityFileTransferToolbarTest {
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    @Test
+    fun fileCutKeepsMovingHistoryAndProgressWhenFavoritesCannotBeRead() {
+        val root = temporaryFolder.newFolder("cut-file-failed-metadata")
+        val destination = File(root, "destination").apply { mkdir() }
+        val source = File(root, "source.cbz").apply { writeText("comic bytes") }
+        val target = File(destination, source.name)
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(destination)
+        val context = RuntimeEnvironment.getApplication()
+        val favorites = context.getSharedPreferences("favorite_comic_prefs", 0)
+        val corrupt = "[{broken"
+        assertTrue(favorites.edit().putString("favorite_comics", corrupt).commit())
+        ReadingHistoryStore.record(context, source)
+        assertTrue(ReaderProgressStore.prepareSave(context, source, 4, -13).commit())
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            startFilePaste(activity, source, FileTransferMode.CUT, destination)
+            awaitFileTransfer(activity)
+
+            assertFalse(source.exists())
+            assertEquals("comic bytes", target.readText())
+            assertEquals(listOf(target), ReadingHistoryStore.items(context).map { it.file })
+            assertEquals(4 to -13, ReaderProgressStore.readPositionAndOffset(context, target))
+            assertEquals(corrupt, favorites.getString("favorite_comics", null))
+            assertNull(activity.fileTransferControllerForTest.pendingTransfer)
+            assertEquals(activity.getString(R.string.file_cut_metadata_incomplete), ShadowToast.getTextOfLatestToast())
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test
+    fun directoryCutKeepsMovingOtherRecordsWhenFolderFavoritesCannotBeRead() {
+        val root = temporaryFolder.newFolder("cut-directory-failed-metadata")
+        val destination = File(root, "destination").apply { mkdir() }
+        val source = File(root, "source").apply { mkdir() }
+        val book = File(source, "book.epub").apply { writeText("ebook bytes") }
+        val target = File(destination, source.name)
+        val movedBook = File(target, book.name)
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        prepareBrowserPreferences(destination)
+        val context = RuntimeEnvironment.getApplication()
+        val favorites = context.getSharedPreferences("favorite_path_prefs", 0)
+        val corrupt = "[{broken"
+        assertTrue(favorites.edit().putString("favorite_paths", corrupt).commit())
+        FavoriteComicStore.record(context, book)
+        ReadingHistoryStore.record(context, book)
+        AppSettings.setBookcaseDirectory(context, source, enabled = true)
+        EbookProgressStore.save(context, book, EbookProgress(3, 0.5f))
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            activity.beginFileTransferForTest(source, FileTransferMode.CUT)
+            activity.findViewById<View>(R.id.btnPasteFile).performClick()
+            awaitFileTransfer(activity)
+
+            assertFalse(source.exists())
+            assertEquals("ebook bytes", movedBook.readText())
+            assertEquals(setOf(movedBook.absolutePath), FavoriteComicStore.favoriteFilePaths(context))
+            assertEquals(listOf(movedBook), ReadingHistoryStore.items(context).map { it.file })
+            assertEquals(setOf(target.absolutePath), AppSettings.bookcaseDirectoryPaths(context))
+            assertEquals(EbookProgress(3, 0.5f), EbookProgressStore.load(context, movedBook))
+            assertEquals(corrupt, favorites.getString("favorite_paths", null))
+            assertNull(activity.fileTransferControllerForTest.pendingTransfer)
+            assertEquals(activity.getString(R.string.file_cut_metadata_incomplete), ShadowToast.getTextOfLatestToast())
+        } finally { controller.pause().stop().destroy() }
     }
 
     @Test

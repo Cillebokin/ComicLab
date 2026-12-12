@@ -1,11 +1,14 @@
 package com.example.comiclab.core.store
 
+import com.example.comiclab.core.settings.ComicLabConfigurationStore
 import com.example.comiclab.core.store.FavoriteComicStore
 import com.example.comiclab.core.store.FavoritePathStore
 import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.ebook.EbookProgress
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -382,6 +385,98 @@ class AndroidStoresRobolectricTest {
     }
 
     @Test
+    fun historyMoveKeepsAnotherBookRecordedDuringMigration() {
+        val root = tempDirectory("comiclab-history-race")
+        try {
+            val source = comicFile(root, "source.cbz")
+            val other = comicFile(root, "other.cbz")
+            val target = File(root, "moved.cbz")
+            ReadingHistoryStore.record(context, source)
+            assertTrue(source.renameTo(target))
+
+            // 迁移读取历史后，另一线程开始记录新书。允许它先完成或等待迁移释放锁。
+            val record = FutureTask { ReadingHistoryStore.record(context, other) }
+            val writer = Thread(record)
+            val oldFile = object : File(source.path) {
+                override fun getAbsolutePath(): String {
+                    if (writer.state == Thread.State.NEW) {
+                        writer.start()
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        while (!record.isDone && writer.state != Thread.State.BLOCKED) {
+                            check(System.nanoTime() < deadline) { "History writer did not reach the store" }
+                            Thread.sleep(1)
+                        }
+                    }
+                    return super.getAbsolutePath()
+                }
+            }
+            assertTrue(ReadingHistoryStore.moveFile(context, oldFile, target))
+            record.get(5, TimeUnit.SECONDS)
+            assertEquals(listOf(other, target), ReadingHistoryStore.items(context).map { it.file })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fileMoveExportsActualFileVersionEvenWhenTargetTimestampsWin() {
+        val root = tempDirectory("comiclab-file-move-collision")
+        try {
+            val source = comicFile(root, "source.cbz")
+            val target = comicFile(root, "target.cbz")
+            FavoriteComicStore.merge(context, listOf(
+                FavoriteComicStore.Item(target, 10L, 3L, 1L),
+                FavoriteComicStore.Item(source, 20L, 3L, 2L)
+            ))
+            ReadingHistoryStore.merge(context, listOf(
+                ReadingHistoryStore.Item(target, 30L, 3L, 1L),
+                ReadingHistoryStore.Item(source, 20L, 3L, 2L)
+            ))
+            assertTrue(target.delete())
+            source.writeText("comic bytes")
+            assertTrue(source.renameTo(target))
+            assertTrue(FavoriteComicStore.moveFile(context, source, target))
+            assertTrue(ReadingHistoryStore.moveFile(context, source, target))
+
+            val backup = ComicLabConfigurationStore.export(context)
+            val favorite = backup.favoriteComics.single()
+            val history = backup.readingHistory.single()
+            assertEquals(target.absolutePath, favorite.path)
+            assertEquals(target.absolutePath, history.path)
+            assertEquals(10L, favorite.addedAt)
+            assertEquals(30L, history.lastReadAt)
+            val version = target.length() to target.lastModified()
+            assertEquals(version, favorite.fileSize to favorite.modifiedAt)
+            assertEquals(version, history.fileSize to history.modifiedAt)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun moveRefreshesTargetOnlyRecordsWithoutChangingUnrelatedVersions() {
+        val root = tempDirectory("comiclab-target-only")
+        try {
+            val source = comicFile(root, "source.cbz")
+            val target = comicFile(root, "target.cbz")
+            val other = comicFile(root, "target.cbz.bak.cbz")
+            val files = listOf(target, other)
+            FavoriteComicStore.merge(context, files.map { FavoriteComicStore.Item(it, 10L, 3L, 1L) })
+            ReadingHistoryStore.merge(context, files.map { ReadingHistoryStore.Item(it, 20L, 3L, 1L) })
+            assertTrue(target.delete())
+            assertTrue(source.renameTo(target))
+            assertTrue(FavoriteComicStore.moveFile(context, source, target))
+            assertTrue(ReadingHistoryStore.moveFile(context, source, target))
+
+            val expected = mapOf(target to target.lastModified(), other to 1L)
+            assertEquals(expected, FavoriteComicStore.items(context).associate { it.file to it.modifiedAt })
+            assertEquals(expected, ReadingHistoryStore.items(context).associate { it.file to it.modifiedAt })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun directoryMoveCollisionsKeepTheCorrectStoreSpecificRecord() {
         val root = tempDirectory("comiclab-store-move-collision")
         try {
@@ -411,16 +506,17 @@ class AndroidStoresRobolectricTest {
                 )
             )
 
+            newComic.writeText("moved comic")
             FavoriteComicStore.moveDirectory(context, oldDirectory, newDirectory)
             FavoritePathStore.moveDirectory(context, oldDirectory, newDirectory)
             ReadingHistoryStore.moveDirectory(context, oldDirectory, newDirectory)
 
-            assertEquals(1, FavoriteComicStore.items(context).size)
-            assertEquals(10L, FavoriteComicStore.items(context).single().addedAt)
+            assertEquals(FavoriteComicStore.Item(newComic, 10L, newComic.length(), newComic.lastModified()),
+                FavoriteComicStore.items(context).single())
             assertEquals(1, FavoritePathStore.items(context).size)
             assertEquals(10L, FavoritePathStore.items(context).single().addedAt)
-            assertEquals(1, ReadingHistoryStore.items(context).size)
-            assertEquals(30L, ReadingHistoryStore.items(context).single().lastReadAt)
+            assertEquals(ReadingHistoryStore.Item(newComic, 30L, newComic.length(), newComic.lastModified()),
+                ReadingHistoryStore.items(context).single())
         } finally {
             root.deleteRecursively()
         }

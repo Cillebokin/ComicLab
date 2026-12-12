@@ -2,6 +2,7 @@ package com.example.comiclab.core.store
 
 import com.example.comiclab.ebook.ReaderFileDetector
 import com.example.comiclab.core.nas.NasCachedArchiveStore
+import com.example.comiclab.core.settings.ComicLabProgressFileVersion
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -166,32 +167,38 @@ object FavoriteComicStore {
     }
 
     @Synchronized
-    fun moveDirectory(context: Context, oldDirectory: File, newDirectory: File) {
-        val storedItems = readStoredItems(context) ?: return
+    fun moveDirectory(context: Context, oldDirectory: File, newDirectory: File): Boolean =
+        moveMatching(context, newDirectory) { BookcaseFolderPaths.remapPath(it, oldDirectory.absolutePath, newDirectory.absolutePath) }
+
+    @Synchronized
+    internal fun moveFile(context: Context, oldFile: File, newFile: File): Boolean =
+        moveMatching(context, newFile) { if (it == oldFile.absolutePath) newFile.absolutePath else it }
+
+    private fun moveMatching(context: Context, target: File, remapPath: (String) -> String): Boolean {
+        val storedItems = readStoredItems(context) ?: return false
+        val targetPath = target.absolutePath
         val movedItems = LinkedHashMap<String, StoredItem>()
+        var changed = false
         storedItems.forEach { item ->
-            val movedPath = BookcaseFolderPaths.remapPath(
-                item.path,
-                oldDirectory.absolutePath,
-                newDirectory.absolutePath
-            )
-            val targetFile = if (movedPath != item.path) File(movedPath) else null
+            val movedPath = remapPath(item.path)
+            // 目标路径的旧记录也可能胜出，文件信息以移动后的实际文件为准。
+            val version = if (BookcaseFolderPaths.isPathInDirectory(movedPath, targetPath)) {
+                ComicLabProgressFileVersion.read(File(movedPath))
+            } else null
             val movedItem = item.copy(
                 path = movedPath,
-                fileSize = targetFile?.takeIf { it.isFile }?.length() ?: item.fileSize,
-                modifiedAt = targetFile?.takeIf { it.isFile }?.lastModified() ?: item.modifiedAt
+                fileSize = version?.fileSize ?: item.fileSize,
+                modifiedAt = version?.modifiedAt ?: item.modifiedAt
             )
+            if (movedItem != item) changed = true
             val current = movedItems[movedPath]
             if (current == null || movedItem.addedAt < current.addedAt) {
                 movedItems[movedPath] = movedItem
             }
         }
 
-        if (movedItems.isEmpty()) {
-            clear(context)
-        } else {
-            saveStoredItems(context, movedItems.values.sortedBy { it.addedAt })
-        }
+        if (changed) saveStoredItems(context, movedItems.values.sortedBy { it.addedAt })
+        return true
     }
 
     private fun readStoredItems(context: Context): List<StoredItem>? =

@@ -145,8 +145,8 @@ object FavoritePathStore {
     }
 
     @Synchronized
-    fun moveDirectory(context: Context, oldDirectory: File, newDirectory: File) {
-        val storedItems = readStoredItems(context) ?: return
+    fun moveDirectory(context: Context, oldDirectory: File, newDirectory: File): Boolean {
+        val storedItems = readStoredItems(context) ?: return false
         val oldPath = oldDirectory.absolutePath
         val newPath = newDirectory.absolutePath
         val movedItems = LinkedHashMap<String, StoredItem>()
@@ -164,6 +164,7 @@ object FavoritePathStore {
         } else {
             saveStoredItems(context, movedItems.values.sortedBy { it.addedAt })
         }
+        return true
     }
 
     private fun readStoredItems(context: Context): List<StoredItem>? =

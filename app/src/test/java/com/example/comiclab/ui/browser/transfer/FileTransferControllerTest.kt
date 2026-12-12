@@ -165,10 +165,10 @@ class FileTransferControllerTest {
     }
 
     @Test
-    fun fileCutMetadataKeepsFavoriteAndHistoryInsideOneFailureBoundary() {
+    fun fileCutKeepsMigratingHistoryAndProgressWhenFavoritesFail() {
         val calls = mutableListOf<String>()
 
-        FileTransferMetadataUpdatePolicy.applyFileCut(
+        val migrated = FileTransferMetadataUpdatePolicy.applyFileCut(
             updateFavorites = {
                 calls += "favorites"
                 error("favorite store failure")
@@ -177,14 +177,15 @@ class FileTransferControllerTest {
             updateReaderProgress = { calls += "reader-progress" }
         )
 
-        assertEquals(listOf("favorites", "reader-progress"), calls)
+        assertEquals(listOf("favorites", "reading-history", "reader-progress"), calls)
+        assertFalse(migrated)
     }
 
     @Test
     fun fileCutRunsReaderProgressEvenWhenReadingHistoryUpdateFails() {
         val calls = mutableListOf<String>()
 
-        FileTransferMetadataUpdatePolicy.applyFileCut(
+        val migrated = FileTransferMetadataUpdatePolicy.applyFileCut(
             updateFavorites = { calls += "favorites" },
             updateReadingHistory = {
                 calls += "reading-history"
@@ -194,13 +195,14 @@ class FileTransferControllerTest {
         )
 
         assertEquals(listOf("favorites", "reading-history", "reader-progress"), calls)
+        assertFalse(migrated)
     }
 
     @Test
-    fun directoryCutMetadataRunsFourIsolatedUpdatesInOrder() {
+    fun directoryCutAttemptsEveryMetadataUpdateWhenSeveralFail() {
         val calls = mutableListOf<String>()
 
-        FileTransferMetadataUpdatePolicy.applyDirectoryCut(
+        val migrated = FileTransferMetadataUpdatePolicy.applyDirectoryCut(
             updateFavoritePaths = {
                 calls += "favorite-paths"
                 error("favorite path store failure")
@@ -216,13 +218,19 @@ class FileTransferControllerTest {
             updateBookcasePaths = {
                 calls += "bookcase-paths"
                 error("bookcase store failure")
+            },
+            updateReaderProgress = { calls += "reader-progress" },
+            updateEbookProgress = {
+                calls += "ebook-progress"
+                error("ebook progress preparation failure")
             }
         )
 
         assertEquals(
-            listOf("favorite-paths", "favorite-comics", "reading-history", "bookcase-paths"),
+            listOf("ebook-progress", "favorite-paths", "favorite-comics", "reading-history", "bookcase-paths", "reader-progress"),
             calls
         )
+        assertFalse(migrated)
     }
 
     private fun transfer(

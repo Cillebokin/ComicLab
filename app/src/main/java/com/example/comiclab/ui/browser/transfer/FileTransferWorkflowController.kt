@@ -561,10 +561,6 @@ internal class FileTransferWorkflowController(
         }
 
         val scrollState = captureFileListScrollState()
-        val wasFavorite = transfer.mode == FileTransferMode.CUT &&
-            FavoriteComicStore.isFavorite(activity, sourceFile)
-        val wasInReadingHistory = transfer.mode == FileTransferMode.CUT &&
-            ReadingHistoryStore.items(activity).any { it.file.absolutePath == sourceFile.absolutePath }
         val finishFailed = { stateController.finishPaste(transfer, FileTransferOperations.Result.FAILED) }
         val paste = beginPaste(transfer, destinationDirectory, targetFile, finishFailed) ?: return
         val pathCheck = paste.pathCheck
@@ -574,9 +570,9 @@ internal class FileTransferWorkflowController(
                 showMessage(getString(R.string.file_transfer_failed))
             }
         }) {
-            val updateEbookProgress = if (transfer.mode == FileTransferMode.CUT && pathCheck()) {
-                runCatching { EbookProgressStore.prepareMove(applicationContext, sourceFile) }.getOrNull()
-            } else null
+            val ebookMove = if (transfer.mode == FileTransferMode.CUT && pathCheck()) {
+                runCatching { EbookProgressStore.prepareMove(applicationContext, sourceFile) }
+            } else Result.success(null)
             val result = runCatching {
                 FileTransferOperations.transfer(
                     sourceFile = sourceFile,
@@ -586,28 +582,22 @@ internal class FileTransferWorkflowController(
                     onProgress = paste.reportProgress
                 )
             }.getOrDefault(FileTransferOperations.Result.FAILED)
-            if (result == FileTransferOperations.Result.SUCCESS &&
+            val metadataMigrated = if (result == FileTransferOperations.Result.SUCCESS &&
                 transfer.mode == FileTransferMode.CUT
             ) {
-                runCatching { updateEbookProgress?.invoke(targetFile) }
                 FileTransferMetadataUpdatePolicy.applyFileCut(
                     updateFavorites = {
-                        if (wasFavorite) {
-                            FavoriteComicStore.remove(applicationContext, sourceFile)
-                            FavoriteComicStore.record(applicationContext, targetFile)
-                        }
+                        check(FavoriteComicStore.moveFile(applicationContext, sourceFile, targetFile))
                     },
                     updateReadingHistory = {
-                        if (wasInReadingHistory) {
-                            ReadingHistoryStore.remove(applicationContext, sourceFile)
-                            ReadingHistoryStore.record(applicationContext, targetFile)
-                        }
+                        check(ReadingHistoryStore.moveFile(applicationContext, sourceFile, targetFile))
                     },
                     updateReaderProgress = {
                         ReaderProgressStore.moveFile(applicationContext, sourceFile, targetFile)
-                    }
+                    },
+                    updateEbookProgress = { ebookMove.getOrThrow()?.invoke(targetFile) }
                 )
-            }
+            } else true
             val changedDirectories = if (result == FileTransferOperations.Result.SUCCESS ||
                 result == FileTransferOperations.Result.COPIED_SOURCE_RETAINED ||
                 result == FileTransferOperations.Result.COPY_INCOMPLETE
@@ -623,10 +613,10 @@ internal class FileTransferWorkflowController(
                     FileTransferOperations.Result.SUCCESS -> {
                         showMessage(
                             getString(
-                                if (transfer.mode == FileTransferMode.COPY) {
-                                    R.string.file_copy_success
-                                } else {
-                                    R.string.file_cut_success
+                                when {
+                                    !metadataMigrated -> R.string.file_cut_metadata_incomplete
+                                    transfer.mode == FileTransferMode.COPY -> R.string.file_copy_success
+                                    else -> R.string.file_cut_success
                                 }
                             )
                         )
@@ -695,9 +685,9 @@ internal class FileTransferWorkflowController(
         enqueue(onFailure = {
             handleDirectoryTransferResult(transfer, DirectoryTransferOperations.Result.FAILED, destinationDirectory, scrollState, progressViews, pathCheck)
         }) {
-            val updateEbookProgress = if (transfer.mode == FileTransferMode.CUT && pathCheck()) {
-                runCatching { EbookProgressStore.prepareMove(applicationContext, sourceDirectory) }.getOrNull()
-            } else null
+            val ebookMove = if (transfer.mode == FileTransferMode.CUT && pathCheck()) {
+                runCatching { EbookProgressStore.prepareMove(applicationContext, sourceDirectory) }
+            } else Result.success(null)
             val result = runCatching {
                 DirectoryTransferOperations.transfer(
                     sourceDirectory = sourceDirectory,
@@ -708,31 +698,18 @@ internal class FileTransferWorkflowController(
                     onProgress = paste.reportProgress
                 )
             }.getOrDefault(DirectoryTransferOperations.Result.FAILED)
-            if (result == DirectoryTransferOperations.Result.SUCCESS &&
+            val metadataMigrated = if (result == DirectoryTransferOperations.Result.SUCCESS &&
                 transfer.mode == FileTransferMode.CUT
             ) {
-                runCatching { updateEbookProgress?.invoke(targetDirectory) }
                 FileTransferMetadataUpdatePolicy.applyDirectoryCut(
                     updateFavoritePaths = {
-                        FavoritePathStore.moveDirectory(
-                            applicationContext,
-                            sourceDirectory,
-                            targetDirectory
-                        )
+                        check(FavoritePathStore.moveDirectory(applicationContext, sourceDirectory, targetDirectory))
                     },
                     updateFavoriteComics = {
-                        FavoriteComicStore.moveDirectory(
-                            applicationContext,
-                            sourceDirectory,
-                            targetDirectory
-                        )
+                        check(FavoriteComicStore.moveDirectory(applicationContext, sourceDirectory, targetDirectory))
                     },
                     updateReadingHistory = {
-                        ReadingHistoryStore.moveDirectory(
-                            applicationContext,
-                            sourceDirectory,
-                            targetDirectory
-                        )
+                        check(ReadingHistoryStore.moveDirectory(applicationContext, sourceDirectory, targetDirectory))
                     },
                     updateBookcasePaths = {
                         AppSettings.renameBookcaseDirectory(
@@ -747,9 +724,10 @@ internal class FileTransferWorkflowController(
                             sourceDirectory,
                             targetDirectory
                         )
-                    }
+                    },
+                    updateEbookProgress = { ebookMove.getOrThrow()?.invoke(targetDirectory) }
                 )
-            }
+            } else true
             val changedDirectories = if (result == DirectoryTransferOperations.Result.SUCCESS ||
                 result == DirectoryTransferOperations.Result.COPIED_SOURCE_RETAINED ||
                 result == DirectoryTransferOperations.Result.COPY_INCOMPLETE
@@ -764,7 +742,8 @@ internal class FileTransferWorkflowController(
                     scrollState = scrollState,
                     progressViews = progressViews,
                     pathCheck = pathCheck,
-                    changedDirectories = changedDirectories
+                    changedDirectories = changedDirectories,
+                    metadataMigrated = metadataMigrated
                 )
             }
         }
@@ -777,7 +756,8 @@ internal class FileTransferWorkflowController(
         scrollState: FileListScrollState?,
         progressViews: FileOperationProgressViews,
         pathCheck: () -> Boolean = pastePathCheck(transfer, destinationDirectory, File(destinationDirectory, File(transfer.sourcePath).name)),
-        changedDirectories: List<File> = emptyList()
+        changedDirectories: List<File> = emptyList(),
+        metadataMigrated: Boolean = true
     ) {
         val showResult = completePaste(transfer, progressViews, pathCheck, changedDirectories) {
             stateController.finishPaste(transfer, result)
@@ -787,10 +767,10 @@ internal class FileTransferWorkflowController(
             DirectoryTransferOperations.Result.SUCCESS -> {
                 showMessage(
                     getString(
-                        if (transfer.mode == FileTransferMode.COPY) {
-                            R.string.folder_copy_success
-                        } else {
-                            R.string.folder_cut_success
+                        when {
+                            !metadataMigrated -> R.string.file_cut_metadata_incomplete
+                            transfer.mode == FileTransferMode.COPY -> R.string.folder_copy_success
+                            else -> R.string.folder_cut_success
                         }
                     )
                 )

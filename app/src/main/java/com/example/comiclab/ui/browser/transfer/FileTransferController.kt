@@ -91,26 +91,31 @@ internal object FileTransferMetadataUpdatePolicy {
     fun applyFileCut(
         updateFavorites: () -> Unit,
         updateReadingHistory: () -> Unit,
-        updateReaderProgress: () -> Unit = {}
-    ) {
-        runCatching {
-            updateFavorites()
-            updateReadingHistory()
-        }
-        runCatching { updateReaderProgress() }
-    }
+        updateReaderProgress: () -> Unit = {},
+        updateEbookProgress: () -> Unit = {}
+    ): Boolean = applyUpdates(updateEbookProgress, updateFavorites, updateReadingHistory, updateReaderProgress)
 
     fun applyDirectoryCut(
         updateFavoritePaths: () -> Unit,
         updateFavoriteComics: () -> Unit,
         updateReadingHistory: () -> Unit,
         updateBookcasePaths: () -> Unit,
-        updateReaderProgress: () -> Unit = {}
-    ) {
-        runCatching { updateFavoritePaths() }
-        runCatching { updateFavoriteComics() }
-        runCatching { updateReadingHistory() }
-        runCatching { updateBookcasePaths() }
-        runCatching { updateReaderProgress() }
+        updateReaderProgress: () -> Unit = {},
+        updateEbookProgress: () -> Unit = {}
+    ): Boolean = applyUpdates(
+        updateEbookProgress,
+        updateFavoritePaths,
+        updateFavoriteComics,
+        updateReadingHistory,
+        updateBookcasePaths,
+        updateReaderProgress
+    )
+
+    private fun applyUpdates(vararg updates: () -> Unit): Boolean {
+        var allSucceeded = true
+        updates.forEach { update ->
+            if (runCatching(update).isFailure) allSucceeded = false
+        }
+        return allSucceeded
     }
 }

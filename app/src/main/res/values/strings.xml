@@ -324,6 +324,7 @@
     <string name="folder_paste_into_source">不能将文件夹粘贴到自身或其子文件夹中</string>
     <string name="file_copy_success">已复制文件</string>
     <string name="file_cut_success">已剪切文件</string>
+    <string name="file_cut_metadata_incomplete">已移动，部分记录未迁移</string>
     <string name="folder_copy_success">已复制文件夹</string>
     <string name="folder_cut_success">已剪切文件夹</string>
     <string name="file_transfer_failed">文件或文件夹操作失败</string>
