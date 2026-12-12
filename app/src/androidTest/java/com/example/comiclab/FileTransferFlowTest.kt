@@ -70,7 +70,8 @@ import org.junit.runner.RunWith
 class FileTransferFlowTest {
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    @get:Rule val privateFiles = TemporaryFolder(instrumentation.targetContext.cacheDir)
+    // 浏览器只接受外部存储路径。应用专属目录让剪切双方位于同一文件系统。
+    @get:Rule val privateFiles = TemporaryFolder(checkNotNull(instrumentation.targetContext.externalCacheDir))
     private lateinit var context: Context
     private var activity: MainActivity? = null
     private var preferences: android.content.SharedPreferences? = null
@@ -434,7 +435,9 @@ class FileTransferFlowTest {
                 offset = -91
             )
         )
+        val existingBookcases = AppSettings.bookcaseDirectoryPaths(context)
         AppSettings.setBookcaseDirectory(context, sourceDirectory, enabled = true)
+        assertTrue(sourceDirectory.absolutePath in AppSettings.bookcaseDirectoryPaths(context))
 
         openDirectory(SOURCE_DIRECTORY_NAME)
         chooseDirectoryAction(sourceDirectory.name, R.id.btnCutDirectory)
@@ -453,7 +456,7 @@ class FileTransferFlowTest {
         assertEquals(listOf(targetArchive.absolutePath), history.map { it.file.absolutePath })
         assertEquals(lastReadAt, history.single().lastReadAt)
         assertEquals(4 to -91, ReaderProgressStore.readPositionAndOffset(context, targetArchive))
-        assertEquals(setOf(targetDirectory.absolutePath), AppSettings.bookcaseDirectoryPaths(context))
+        assertEquals(existingBookcases + targetDirectory.absolutePath, AppSettings.bookcaseDirectoryPaths(context))
         assertFalse(
             context.getSharedPreferences("reader_prefs", Context.MODE_PRIVATE)
                 .all.keys.any { it.startsWith("reader:${sourceArchive.absolutePath}:") }
@@ -842,15 +845,15 @@ class FileTransferFlowTest {
         awaitListItem(target.name)
         onData(fileItemNamed(target.name)).inAdapterView(withId(R.id.listFiles)).perform(click())
         waitForActionToSettle(R.id.btnReadComic)
-        onView(withId(R.id.btnReadComic)).inRoot(isDialog()).perform(click())
-        awaitCondition("ebook preview did not make Continue available") {
-            onMain {
-                ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<EbookPreviewActivity>()
-                    .any { it.findViewById<View>(R.id.btnEbookContinue).isEnabled }
-            }
-        }
         try {
+            onView(withId(R.id.btnReadComic)).inRoot(isDialog()).perform(click())
+            awaitCondition("ebook preview did not make Continue available") {
+                onMain {
+                    ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<EbookPreviewActivity>()
+                        .any { it.findViewById<View>(R.id.btnEbookContinue).isEnabled }
+                }
+            }
             onView(withId(R.id.btnEbookContinue)).perform(click())
             awaitCondition("the renamed TXT did not resume its saved WebView position") {
                 onMain {
@@ -865,13 +868,17 @@ class FileTransferFlowTest {
                 }
             }
         } finally {
-            onMain {
-                listOf(Stage.RESUMED, Stage.PAUSED, Stage.STOPPED).flatMap {
+            // 阅读页在 onStop 仍会保存进度，等页面销毁后再由 tearDown 恢复偏好。
+            val closing = onMain {
+                val screens = listOf(Stage.RESUMED, Stage.PAUSED, Stage.STARTED, Stage.STOPPED).flatMap {
                     ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(it)
                 }.filter { it is EbookReaderActivity || it is EbookPreviewActivity }
-                    .forEach { it.finish() }
+                screens.forEach { it.finish() }
+                screens
             }
-            instrumentation.waitForIdleSync()
+            awaitCondition("ebook screens did not finish before preference restoration") {
+                onMain { closing.all { it.isDestroyed } }
+            }
         }
     }
 
