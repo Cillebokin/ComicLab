@@ -27,6 +27,7 @@ import com.example.comiclab.core.reader.ReaderDerivationPrivacy
 import com.example.comiclab.core.reader.enhance.EnhancementRuntime
 import com.example.comiclab.ui.common.createRounded
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,6 +70,12 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
         }
     }
 
+    fun rejectDestination(destination: Uri) {
+        val pending = ExportDocumentJournal(app)
+            .reserve(destination, app.getString(R.string.reader_export_interrupted_title)) ?: return
+        EnhancementRuntime.io.execute { pending.preserveDestination(writing = false) }
+    }
+
     fun start(source: File, destination: Uri, targetFormat: ComicConversionTarget,
         sourcePath: String? = ReaderDerivationPrivacy.ordinaryPath(app, source)) {
         if (started) return
@@ -76,7 +83,7 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
         if (!ReaderDerivationPrivacy.allows(app, source, sourcePath)) {
             releaseBusySlot()
             started = true
-            ReaderDerivationPrivacy.abandonRejectedDestination(app, destination)
+            rejectDestination(destination)
             state.value = ComicFormatConversionState(failed = true, issueMessage = R.string.privacy_operation_denied)
             return
         }
@@ -89,7 +96,7 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
         }
         started = true
         if (!acquireBusySlot()) {
-            EnhancementRuntime.io.execute { pending.abandon() }
+            EnhancementRuntime.io.execute { pending.preserveDestination(writing = false) }
             return
         }
         cancelled.set(false)
@@ -118,7 +125,8 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
                 state.postValue(ComicFormatConversionState(percent = 95, saving = true))
                 // Document-provider errors can contain destination paths or filenames.
                 failureLog.protect()
-                pending.openOutput().use { stream ->
+                val expectedSize = output.length()
+                pending.writeEmptyOutput(expectedSize) { stream ->
                     writing = true
                     output.inputStream().buffered().use { input ->
                         val buffer = ByteArray(256 * 1024)
@@ -128,19 +136,19 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
                             checkCurrent()
                             val count = input.read(buffer)
                             if (count < 0) break
+                            if (stream.channel.size() != written) throw IOException("Conversion destination changed")
                             stream.write(buffer, 0, count)
                             written += count
-                            val percent = (95 + written * 4 / output.length().coerceAtLeast(1L))
+                            val percent = (95 + written * 4 / expectedSize.coerceAtLeast(1L))
                                 .toInt().coerceAtMost(99)
                             if (percent != lastPercent) {
                                 state.postValue(ComicFormatConversionState(percent = percent, saving = true))
                                 lastPercent = percent
                             }
                         }
-                        stream.flush()
                     }
+                    checkCurrent()
                 }
-                checkCurrent()
                 success = true
                 pending.complete()
                 state.postValue(ComicFormatConversionState(percent = 100, done = true))
@@ -153,10 +161,7 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
             } catch (failure: Exception) {
                 postFailure(failureLog, "Conversion failed", failure)
             } finally {
-                if (!success) {
-                    if (!writing && !ReaderDerivationPrivacy.allows(app, source, sourcePath)) pending.abandonIfEmpty()
-                    else pending.abandon()
-                }
+                if (!success) pending.preserveDestination(writing)
                 workDirectory?.deleteRecursively()
                 ownsBusySlot = false
                 EnhancementRuntime.busy.set(false)
@@ -168,7 +173,9 @@ internal class ComicFormatConversionViewModel(application: Application) : Androi
         failureLog.error("ComicFormatConversion", message, failure)
         state.postValue(
             if (cancelled.get()) ComicFormatConversionState(cancelled = true)
-            else ComicFormatConversionState(failed = true)
+            else if (failure is ExportDocumentJournal.UnsupportedDestination) {
+                ComicFormatConversionState(failed = true, issueMessage = R.string.comic_conversion_unsupported_destination)
+            } else ComicFormatConversionState(failed = true)
         )
     }
 
@@ -201,7 +208,7 @@ internal class ComicFormatConversionDialog : DialogFragment() {
         val target = targetFormat
         if (result.resultCode != Activity.RESULT_OK || uri == null || target == null) {
             if (result.resultCode == Activity.RESULT_OK && uri != null) {
-                ReaderDerivationPrivacy.abandonRejectedDestination(requireContext(), uri)
+                model.rejectDestination(uri)
             }
             model.releaseBusySlot()
             dismiss()

@@ -5,9 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import com.example.comiclab.core.store.PrefsGateway
 import com.example.comiclab.core.store.PrivacyStore
@@ -21,6 +25,8 @@ internal class ExportDocumentJournal(private val context: Context) {
     private val preferences = PrefsGateway.open(context, "reader_export_documents")
 
     data class InterruptedExport(val uri: String, val name: String, val writing: Boolean, val sourcePath: String? = null)
+
+    class UnsupportedDestination : IOException("Cannot safely write this destination")
 
     fun reserve(uri: Uri, suggestedName: String, sourcePath: String? = null): PendingDocument? {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority.isNullOrEmpty()) return null
@@ -101,7 +107,7 @@ internal class ExportDocumentJournal(private val context: Context) {
     ) {
         private val key = uri.toString()
 
-        fun openOutput(): OutputStream {
+        private fun markWriting() {
             val original = sourcePath?.let(::File)
             ReaderDerivationPrivacy.check(context, original, sourcePath)
             synchronized(lock) {
@@ -109,20 +115,71 @@ internal class ExportDocumentJournal(private val context: Context) {
                 if (!save(key, name, writing = true, sourcePath)) throw IOException("Could not record export write")
             }
             ReaderDerivationPrivacy.check(context, original, sourcePath)
+        }
+
+        fun openOutput(): OutputStream {
+            markWriting()
             return context.contentResolver.openOutputStream(uri, "wt")
                 ?: throw IOException("Destination is not writable")
         }
 
+        fun writeEmptyOutput(expectedSize: Long, write: (ParcelFileDescriptor.AutoCloseOutputStream) -> Unit) {
+            val original = sourcePath?.let(::File)
+            ReaderDerivationPrivacy.check(context, original, sourcePath)
+            // 未知提供方可能在关闭空暂存文件时覆盖原文档，必须在打开前拒绝。
+            if (uri.authority !in localDocumentProviders || reportedSize() != 0L) throw UnsupportedDestination()
+            val descriptor = try {
+                context.contentResolver.openFileDescriptor(uri, "rw")
+            } catch (failure: Exception) {
+                when (failure) {
+                    is UnsupportedOperationException, is IllegalArgumentException,
+                    is IOException, is SecurityException -> throw UnsupportedDestination()
+                    else -> throw failure
+                }
+            } ?: throw UnsupportedDestination()
+            var stream: ParcelFileDescriptor.AutoCloseOutputStream? = null
+            try {
+                if (descriptor.statSize != 0L || original == null || original.length() == 0L) {
+                    throw UnsupportedDestination()
+                }
+                // 即使检查与 write 之间有其他写入，也不从文件头覆盖。最终长度不符则不报成功。
+                val fd = descriptor.fileDescriptor
+                try {
+                    val flags = Os.fcntlInt(fd, OsConstants.F_GETFL, 0)
+                    Os.fcntlInt(fd, OsConstants.F_SETFL, flags or OsConstants.O_APPEND)
+                } catch (_: ErrnoException) {
+                    throw UnsupportedDestination()
+                }
+                markWriting()
+                stream = ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
+                write(stream)
+                stream.flush()
+                if (descriptor.statSize != expectedSize) throw IOException("Unexpected conversion output size")
+            } catch (failure: Throwable) {
+                // 必须先报告失败，正常 close 会让监听关闭状态的提供方提交暂存内容。
+                runCatching { descriptor.closeWithError("Conversion interrupted") }
+                throw failure
+            } finally {
+                if (stream != null) stream.close() else descriptor.close()
+            }
+        }
+
         fun complete() = finish(removeRecord = true)
 
+        private fun reportedSize(): Long? = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { row ->
+                val index = row.getColumnIndex(OpenableColumns.SIZE)
+                if (row.moveToFirst() && index >= 0) row.getString(index)?.toLongOrNull() else null
+            }
+        }.getOrNull()
+
         fun abandonIfEmpty() {
-            val isEmpty = runCatching {
-                context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { row ->
-                    val index = row.getColumnIndex(OpenableColumns.SIZE)
-                    row.moveToFirst() && index >= 0 && row.getString(index)?.toLongOrNull() == 0L
-                } == true
-            }.getOrDefault(false)
-            if (isEmpty) abandon() else finish(removeRecord = false)
+            if (reportedSize() == 0L) abandon() else finish(removeRecord = false)
+        }
+
+        fun preserveDestination(writing: Boolean) {
+            // 选择器返回的 URI 不能证明文件归本次任务所有。空占位、状态未知或可能写过时保留检查提醒。
+            finish(removeRecord = !writing && (reportedSize() ?: -1L) > 0L)
         }
 
         fun abandon() {
@@ -144,6 +201,12 @@ internal class ExportDocumentJournal(private val context: Context) {
     }
 
     private companion object {
+        val localDocumentProviders = setOf(
+            "com.android.externalstorage.documents",
+            "com.android.providers.downloads.documents",
+            "com.android.providers.media.documents",
+            "media"
+        )
         val lock = Any()
         val activeDocuments = mutableSetOf<String>()
     }

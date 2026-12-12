@@ -565,6 +565,7 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="comic_conversion_done">Conversion complete</string>
     <string name="comic_conversion_busy">Another comic processing task is running. Try again shortly</string>
     <string name="comic_conversion_failed">Conversion or saving failed. Check the comic file, image dimensions, available storage and destination permissions. The source file is unchanged</string>
+    <string name="comic_conversion_unsupported_destination">Cannot save safely here. Choose a local folder.</string>
     <string name="enhancement_book_title">Enhance entire comic · %1$d×</string>
     <string name="enhancement_choose_destination">Choose a save location and filename</string>
     <string name="enhancement_book_progress">Page %1$d/%2$d · Current page %3$d%%\nOverall %4$d%%</string>

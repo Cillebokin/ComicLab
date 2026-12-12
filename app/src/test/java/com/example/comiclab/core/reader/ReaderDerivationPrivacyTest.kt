@@ -74,12 +74,12 @@ class ReaderDerivationPrivacyTest {
         val app = RuntimeEnvironment.getApplication()
         val archive = storage.newFile("hidden.cbz")
         assertTrue(PrivacyStore.addPrivacyDirectory(app, archive.parentFile!!))
-        val deleted = AtomicInteger()
+        val deleted = mutableListOf<String>()
         val authority = "derivation.fixture"
         ShadowContentResolver.registerProviderInternal(authority, object : ContentProvider() {
             override fun onCreate() = true
             override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
-                deleted.incrementAndGet()
+                deleted.add(uri.toString())
                 return 1
             }
             override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -107,8 +107,10 @@ class ReaderDerivationPrivacyTest {
             assertEquals(R.string.privacy_operation_denied, conversion.state.value?.issueMessage)
             assertEquals(R.string.privacy_operation_denied, enhancement.state.value?.issueMessage)
             EnhancementRuntime.io.submit {}.get(5, TimeUnit.SECONDS)
-            assertEquals(2, deleted.get())
-            assertEquals(setOf("content://$authority/document/existing", "content://$authority/document/unknown"),
+            assertEquals(listOf("content://$authority/document/empty1"), deleted)
+            // 转换不能仅凭提供方上报的零长度删除选择器返回的文件。
+            assertEquals(setOf("content://$authority/document/empty2",
+                "content://$authority/document/existing", "content://$authority/document/unknown"),
                 ExportDocumentJournal(app).interruptedExports().map { it.uri }.toSet())
         } finally {
             translation.cancelled.set(true)
