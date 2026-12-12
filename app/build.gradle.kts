@@ -27,8 +27,8 @@ android {
         applicationId = "com.example.comiclab"
         minSdk = 33
         targetSdk = 36
-        versionCode = 18
-        versionName = "V1.1.6.1122"
+        versionCode = 19
+        versionName = "V1.1.7.1212"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
