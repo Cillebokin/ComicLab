@@ -1,6 +1,6 @@
 package com.example.comiclab.core.organize
 
-import com.example.comiclab.ComicArchive
+import com.example.comiclab.core.archive.PreparedArchiveExtractor
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -170,11 +170,11 @@ class ComicMergeOperationsTest {
 
         val result = ComicMergeOperations.merge(
             root,
-            extractEntryToFile = { archive, entryName, targetFile ->
+            extractEntry = { archive, entryName, output ->
                 if (entryName.startsWith("01-") || entryName.startsWith("03-")) {
                     false
                 } else {
-                    ComicArchive.extractImageEntryToFile(archive, entryName, targetFile)
+                    PreparedArchiveExtractor.extractImageEntryToStream(archive, entryName, output)
                 }
             },
             onProgress = {}
@@ -197,11 +197,11 @@ class ComicMergeOperationsTest {
 
         val result = ComicMergeOperations.merge(
             root,
-            extractEntryToFile = { archive, entryName, targetFile ->
-                val target = File(targetFile.parentFile, "0001.jpg")
+            extractEntry = { archive, entryName, output ->
+                val target = File(root.listFiles()!!.single { it.isDirectory }, "0001.jpg")
                 target.writeText("target created by another writer")
                 racedTarget = target
-                ComicArchive.extractImageEntryToFile(archive, entryName, targetFile)
+                PreparedArchiveExtractor.extractImageEntryToStream(archive, entryName, output)
             },
             onProgress = {}
         ).completed()
@@ -221,10 +221,10 @@ class ComicMergeOperationsTest {
 
         val result = ComicMergeOperations.merge(
             root,
-            extractEntryToFile = { _, _, stagedFile ->
-                val target = File(stagedFile.parentFile, "0001.jpg")
+            extractEntry = { _, _, output ->
+                val target = File(root.listFiles()!!.single { it.isDirectory }, "0001.jpg")
                 target.writeText("target created by another writer")
-                stagedFile.writeText("partial staged output")
+                output.write("partial staged output".toByteArray())
                 racedTarget = target
                 false
             },

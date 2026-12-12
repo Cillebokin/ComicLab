@@ -41,6 +41,30 @@ internal object PreparedArchiveExtractor {
 
     data class PreparedImageEntry(val index: Int, val entryName: String)
 
+    // 合并已有独占创建的输出流，不再创建或清理同名 .part 文件。
+    fun extractImageEntryToStream(file: File, entryName: String, output: OutputStream): Boolean {
+        if (!ArchiveReplacementRecovery.recover(file) || !file.isFile || !entryName.isImageEntryName()) return false
+        return runCatching {
+            when (file.extension.lowercase(Locale.ROOT)) {
+                in zipArchiveExtensions -> openComicZip(file).use { zip ->
+                    val entry = zip.getEntry(entryName) ?: return@use false
+                    val copied = zip.getInputStream(entry).use { it.copyTo(output) }
+                    copied > 0 && (entry.size < 0 || copied == entry.size)
+                }
+                in sevenZipArchiveExtensions -> withSevenZipArchive(file) { archive ->
+                    val index = (0 until archive.numberOfItems).firstOrNull {
+                        !archive.isFolder(it) && archive.entryPath(it) == entryName
+                    } ?: return@withSevenZipArchive false
+                    archive.extractSlow(index) { bytes ->
+                        output.write(bytes)
+                        bytes.size
+                    } == ExtractOperationResult.OK
+                }
+                else -> false
+            }
+        }.getOrDefault(false)
+    }
+
     fun extractImageEntryToFile(file: File, entryName: String, targetFile: File): Boolean {
         ArchiveReplacementRecovery.recover(file)
         if (!file.isFile || entryName.isBlank() || !entryName.isImageEntryName() || isPdf(file)) {

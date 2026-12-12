@@ -4,6 +4,9 @@ import android.system.Os
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.comiclab.ComicArchive
+import com.example.comiclab.core.organize.ComicMergeOperations
+import com.example.comiclab.core.organize.ComicMergeResult
+import com.example.comiclab.core.organize.ImageFileMergeOperations
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,6 +35,49 @@ class PreparedArchiveExtractorInstrumentedTest {
         assertEquals("[\"chapter\\/new.jpg\",\"quote\\/\\\"page\\\".PNG\"]", manifest.readText())
         assertEquals(listOf("chapter/new.jpg", "quote/\"page\".PNG"), ComicArchive.preparedImageEntries(output))
         assertEquals(listOf(manifest.name), output.listFiles().orEmpty().map { it.name })
+    }
+
+    @Test
+    fun mergeSevenZipPreservesOriginalAndPublishesOnlyCompletePages() {
+        val archive = copyFixture()
+        val original = archive.readBytes()
+        val result = ComicMergeOperations.merge(temporaryFolder.root) {} as ComicMergeResult.Completed
+        val output = checkNotNull(result.outputDirectory)
+        val pages = output.listFiles()!!.sortedBy { it.name }
+        assertEquals(ENTRIES.size, result.copiedCount)
+        assertEquals(0, result.failedCount)
+        assertEquals(listOf("0001.jpg", "0002.png", "0003.jpg", "0004.gif"), pages.map { it.name })
+        pages.forEachIndexed { index, page ->
+            val single = temporaryFolder.newFile("comparison-$index.bin")
+            assertTrue(ComicArchive.extractImageEntryToFile(archive, ENTRIES[index], single))
+            assertTrue(page.readBytes().contentEquals(single.readBytes()))
+        }
+        assertTrue(archive.readBytes().contentEquals(original))
+        assertFalse(hasOpenFileDescriptor(archive))
+    }
+
+    @Test
+    fun mergeKeepsReplacedStageAndConflictingDestinationOnDevice() {
+        val source = temporaryFolder.newFile("source.jpg").apply { writeText("pages") }
+        val other = temporaryFolder.newFile("other.jpg").apply { writeText("other") }
+        val dest = temporaryFolder.newFolder("merged")
+        val target = dest.resolve("0001.jpg")
+        var swapped = false
+        assertFalse(ImageFileMergeOperations.copyImageFileToTarget(source, target) { path ->
+            if (!swapped && path.extension == "tmp" && path.length() > 0) {
+                Os.rename(other.absolutePath, path.absolutePath)
+                swapped = true
+            }
+            true
+        })
+        assertTrue(swapped)
+        assertFalse(target.exists())
+        assertEquals("other", dest.listFiles()!!.single().readText())
+        target.writeText("existing")
+        assertFalse(ImageFileMergeOperations.copyImageFileToTarget(source, target))
+        assertEquals("existing", target.readText())
+        assertEquals("pages", source.readText())
+        assertEquals(2, dest.listFiles()!!.size)
     }
 
     @Test

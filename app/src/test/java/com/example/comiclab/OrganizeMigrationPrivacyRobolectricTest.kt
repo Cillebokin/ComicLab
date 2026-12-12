@@ -84,8 +84,8 @@ class OrganizeMigrationPrivacyRobolectricTest {
             it.putNextEntry(ZipEntry("page.png"))
             it.write(byteArrayOf(1))
         }
-        val merged = ComicMergeOperations.merge(root, extractEntryToFile = { _, _, staged ->
-            staged.writeText("prepared")
+        val merged = ComicMergeOperations.merge(root, extractEntry = { _, _, output ->
+            output.write("prepared".toByteArray())
             mark(root)
             true
         }, canUsePath = ::ordinaryPath) {} as ComicMergeResult.Completed

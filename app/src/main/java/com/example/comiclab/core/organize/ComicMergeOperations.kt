@@ -2,8 +2,9 @@ package com.example.comiclab.core.organize
 
 import com.example.comiclab.ComicArchive
 import com.example.comiclab.core.archive.ArchiveEntryLister
+import com.example.comiclab.core.archive.PreparedArchiveExtractor
 import java.io.File
-import java.nio.file.Files
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -13,7 +14,7 @@ internal object ComicMergeOperations {
 
     fun merge(
         rootDirectory: File,
-        extractEntryToFile: (File, String, File) -> Boolean = ComicArchive::extractImageEntryToFile,
+        extractEntry: (File, String, OutputStream) -> Boolean = PreparedArchiveExtractor::extractImageEntryToStream,
         createOutputDirectory: (File) -> Boolean = { it.mkdirs() },
         canUsePath: (File) -> Boolean = { true },
         onProgress: (ComicArchiveMergeProgress) -> Unit
@@ -71,67 +72,54 @@ internal object ComicMergeOperations {
             )
         }
 
-        val outputDirectory = buildOutputDirectory(rootDirectory)
-        if (!canUsePath(outputDirectory) || !createOutputDirectory(outputDirectory)) {
-            return ComicMergeResult.Failed(ComicMergeResult.Failure.OUTPUT_DIRECTORY_CREATION)
-        }
-
-        val numberWidth = maxOf(MIN_FILE_NUMBER_WIDTH, totalImageCount.toString().length)
-        var completedCount = 0
-        var copiedCount = 0
-        var failedCount = 0
-        var nextOutputIndex = 1
-
-        sources.forEach { source ->
-            source.entries.forEach { entryName ->
-                val outputName = buildMergedImageFileName(nextOutputIndex, numberWidth, entryName)
-                val targetFile = File(outputDirectory, outputName)
-                val stagedFile = runCatching {
-                    if (!canUsePath(source.archive) || !canUsePath(targetFile)) null
-                    else File.createTempFile(STAGING_FILE_PREFIX, STAGING_FILE_SUFFIX, outputDirectory)
-                }.getOrNull()
-                val copied = stagedFile?.let { staged ->
-                    try {
-                        canUsePath(source.archive) && canUsePath(staged) &&
-                            extractEntryToFile(source.archive, entryName, staged) &&
-                            canUsePath(source.archive) && canUsePath(staged) && canUsePath(targetFile) &&
-                            runCatching {
-                                Files.move(staged.toPath(), targetFile.toPath())
-                                true
-                            }.getOrDefault(false)
-                    } finally {
-                        staged.delete()
-                    }
-                } ?: false
-                completedCount++
-
-                if (copied) {
-                    copiedCount++
-                    nextOutputIndex++
-                } else {
-                    failedCount++
-                }
-
-                onProgress(
-                    ComicArchiveMergeProgress(
-                        stage = ComicArchiveMergeProgress.Stage.MERGING_ARCHIVE_ENTRIES,
-                        sourceArchiveName = source.archive.name.takeIf { canUsePath(source.archive) },
-                        completed = completedCount,
-                        total = totalImageCount
-                    )
-                )
+        MergeOutput(buildOutputDirectory(rootDirectory), canUsePath).use { output ->
+            if (!output.create(createOutputDirectory)) {
+                return ComicMergeResult.Failed(ComicMergeResult.Failure.OUTPUT_DIRECTORY_CREATION)
             }
-        }
 
-        return ComicMergeResult.Completed(
-            outputDirectory = outputDirectory,
-            archiveCount = archives.size,
-            totalImageCount = totalImageCount,
-            copiedCount = copiedCount,
-            failedCount = failedCount,
-            unreadableArchives = unreadableArchives,
-            archivesWithoutImages = archivesWithoutImages
-        )
+            val numberWidth = maxOf(MIN_FILE_NUMBER_WIDTH, totalImageCount.toString().length)
+            var completedCount = 0
+            var copiedCount = 0
+            var failedCount = 0
+
+            sources.forEach { source ->
+                source.entries.forEach { entryName ->
+                    val targetFile = output.next { buildMergedImageFileName(it, numberWidth, entryName) }
+                    val copied = writeMergedImage(source.archive, targetFile, STAGING_FILE_PREFIX, canUsePath, batch = output) { stream ->
+                        extractEntry(source.archive, entryName, stream)
+                    }
+                    completedCount++
+
+                    if (copied) {
+                        copiedCount++
+                        output.copied()
+                    } else {
+                        failedCount++
+                    }
+
+                    onProgress(
+                        ComicArchiveMergeProgress(
+                            stage = ComicArchiveMergeProgress.Stage.MERGING_ARCHIVE_ENTRIES,
+                            sourceArchiveName = source.archive.name.takeIf { canUsePath(source.archive) },
+                            completed = completedCount,
+                            total = totalImageCount
+                        )
+                    )
+                }
+            }
+
+            val outputDirectory = output.publish { buildOutputDirectory(rootDirectory) }
+                ?: return ComicMergeResult.Failed(ComicMergeResult.Failure.OUTPUT_DIRECTORY_CREATION)
+            return ComicMergeResult.Completed(
+                outputDirectory = outputDirectory,
+                archiveCount = archives.size,
+                totalImageCount = totalImageCount,
+                copiedCount = copiedCount,
+                failedCount = failedCount,
+                unreadableArchives = unreadableArchives,
+                archivesWithoutImages = archivesWithoutImages
+            )
+        }
     }
 
     internal fun buildOutputDirectory(rootDirectory: File, timestamp: Date = Date()): File {
@@ -179,7 +167,6 @@ internal object ComicMergeOperations {
     private const val MIN_FILE_NUMBER_WIDTH = 4
     private const val DEFAULT_IMAGE_EXTENSION = "jpg"
     private const val STAGING_FILE_PREFIX = ".comiclab-merge-"
-    private const val STAGING_FILE_SUFFIX = ".tmp"
 }
 
 internal data class ComicArchiveMergeProgress(
