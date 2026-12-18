@@ -280,14 +280,75 @@ class MainActivity : AppCompatActivity() {
     private var sourceTransitionGeneration = 0
     private var pendingLocalDownloadDirectory: File? = null
     private var currentPath = STORAGE_ROOT_PATH
+    internal enum class NasOpenOrigin {
+        HOME,
+        BROWSER
+    }
+
+    internal enum class NasOpenPurpose {
+        HOME_HISTORY_OPEN,
+        HOME_FAVORITE_OPEN,
+        BROWSER_OPEN
+    }
+
+    internal data class NasPreparedOpenResult(
+        val file: File,
+        val hasSavedProgress: Boolean
+    )
+
+    internal data class NasReopenOptions(
+        val origin: NasOpenOrigin = NasOpenOrigin.BROWSER,
+        val purpose: NasOpenPurpose = NasOpenPurpose.BROWSER_OPEN,
+        val onHomeReady: ((NasPreparedOpenResult) -> Unit)? = null
+    )
+
+    internal data class NasArchiveOpenRequest(
+        val actionGeneration: Int,
+        val origin: NasOpenOrigin,
+        val purpose: NasOpenPurpose,
+        val shareId: String,
+        val host: String,
+        val shareName: String,
+        val username: String,
+        val directory: String,
+        val relativePath: String,
+        val expectedVersionSizeBytes: Long? = null,
+        val expectedVersionModifiedAt: Long? = null,
+        val isNewVersion: Boolean = false,
+        val privacyEpoch: Long?,
+        val onHomeReady: ((NasPreparedOpenResult) -> Unit)? = null
+    ) {
+        fun matchesProfile(profile: NasShareProfile): Boolean =
+            profile.id == shareId &&
+                profile.host == host &&
+                profile.shareName == shareName &&
+                profile.username == username
+    }
+
     private var currentNasRelativePath = ""
     private var selectedNasProfile: NasShareProfile? = null
     private var pendingNasArchiveReopen: NasArchiveReopen? = null
-    private data class NasArchiveReopen(val file: File, val source: NasArchiveSource, val directory: String)
+    private data class NasArchiveReopen(
+        val file: File,
+        val source: NasArchiveSource,
+        val directory: String,
+        val profile: NasShareProfile,
+        val actionGeneration: Int,
+        val privacyEpoch: Long?,
+        val origin: NasOpenOrigin,
+        val purpose: NasOpenPurpose,
+        val onHomeReady: ((NasPreparedOpenResult) -> Unit)? = null
+    )
     private var availableNasProfiles: List<NasShareProfile> = emptyList()
     private var nasDirectoryLoadInProgress = false
     private var nasDownloadInProgress = false
     private var nasDownloadGeneration = 0
+    private var nasActionGeneration = 0
+    private var activeNasActionGeneration: Int? = null
+    private var nasInteractionDialog: AlertDialog? = null
+    private var nasInteractionDialogInput: EditText? = null
+    private var nasActivityForeground = false
+    private var preservingPendingNasReopenOnSwitch = false
     private var nasDownloadCancellation: NasDownloadCancellation? = null
     private var nasDownloadProgressDialog: AlertDialog? = null
     private var nasDownloadProgressStatus: TextView? = null
@@ -309,7 +370,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private sealed interface NasDownloadResult {
-        data class Completed(val file: File, val openForReading: Boolean) : NasDownloadResult
+        data class Completed(
+            val file: File,
+            val openForReading: Boolean,
+            val hasSavedProgress: Boolean = false
+        ) : NasDownloadResult
         data class InsufficientSpace(val requiredBytes: Long, val availableBytes: Long) : NasDownloadResult
         data object Cancelled : NasDownloadResult
         data object RemoteVersionChanged : NasDownloadResult
@@ -462,6 +527,7 @@ class MainActivity : AppCompatActivity() {
             when {
                 entry.isParent -> goParent()
                 entry.isDirectory -> {
+                    invalidateNasInteractions()
                     currentNasRelativePath = entry.relativePath
                     loadNasDirectory()
                 }
@@ -477,7 +543,17 @@ class MainActivity : AppCompatActivity() {
         }
         btnNasCacheManagement.setOnClickListener { showNasCacheManagementDialog() }
         btnNasCacheManagementEmpty.setOnClickListener { showNasCacheManagementDialog() }
-        btnNasRetry.setOnClickListener { loadNasDirectory(promptForPassword = true) }
+        btnNasRetry.setOnClickListener {
+            val pendingGeneration = pendingNasArchiveReopen?.actionGeneration
+            val activeGeneration = pendingGeneration?.takeIf { it == nasActionGeneration }
+            if (pendingGeneration != null && activeGeneration == null) {
+                pendingNasArchiveReopen = null
+            }
+            loadNasDirectory(
+                promptForPassword = true,
+                explicitRetryActionGeneration = activeGeneration
+            )
+        }
         updateNasCacheSummary()
         updateSourceSwitchAppearance(isNas = false, animate = false)
         refreshNasFeatureAvailability()
@@ -649,8 +725,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        nasActivityForeground = true
+    }
+
     override fun onResume() {
         super.onResume()
+        nasActivityForeground = true
         if (privacyBrowserActive && !Environment.isExternalStorageManager()) PrivacySessionManager.lock()
         val restorePath = PrivacySessionManager.consumePendingNormalRestorePath()
         if (restorePath != null) {
@@ -705,6 +787,12 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        nasActivityForeground = false
+        invalidateNasInteractions()
+        super.onStop()
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (!privacyBrowserActive && !replacingPrivateBrowser) captureFileListScrollState()?.let(::normalScrollState)?.let { scrollState ->
@@ -738,6 +826,8 @@ class MainActivity : AppCompatActivity() {
         fileTransferWorkflowController.dismissDialogs()
         interruptedExportNotice?.dismiss()
         directoryLoadGeneration.incrementAndGet()
+        nasActivityForeground = false
+        invalidateNasInteractions()
         cancelNasDirectoryRequest()
         nasDownloadGeneration++
         nasDownloadCancellation?.cancel()
@@ -891,6 +981,7 @@ class MainActivity : AppCompatActivity() {
         ) return false
         if (!openDirectoryContainingTarget(targetPath)) return false
 
+        invalidateNasInteractions()
         browserInitialized = true
         // 接受新的显式定位后，回到前台时不再恢复进入隐私区之前的目录。
         PrivacySessionManager.consumePendingNormalRestorePath()
@@ -977,6 +1068,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPrivacyBrowserLocked() {
+        if (!preservingPendingNasReopenOnSwitch) {
+            invalidateNasInteractions()
+        }
         privacyPullDownLayout.cancelPull()
         sidePanelController.dismissSidePanelsImmediately()
         if (!privacyBrowserActive) return
@@ -1113,6 +1207,7 @@ class MainActivity : AppCompatActivity() {
         if (replacingPrivateBrowser) return
         if (isNasSourceSelected) {
             if (currentNasRelativePath.isNotEmpty()) {
+                invalidateNasInteractions()
                 currentNasRelativePath =
                     NasShareDirectoryBrowser.parentPath(currentNasRelativePath)
                 updateNasPathDisplay()
@@ -1954,7 +2049,7 @@ class MainActivity : AppCompatActivity() {
         var replacingLocal = false
         var localPathChanged = false
         if (wasNas) {
-            pendingNasArchiveReopen = null
+            invalidateNasInteractions()
             cancelNasDirectoryRequest()
             val directory = PrivacyAccessGuard.resolveNormalRestoreDirectory(this, currentPath)
             val ordinaryPath = directory?.path ?: STORAGE_ROOT_PATH
@@ -1964,6 +2059,9 @@ class MainActivity : AppCompatActivity() {
                 localPathChanged = true
             }
         } else {
+            if (!preservingPendingNasReopenOnSwitch) {
+                invalidateNasInteractions()
+            }
             val restorePath = PrivacySessionManager.exitPrivacySpace()
                 ?: PrivacySessionManager.consumePendingNormalRestorePath()
             replacingLocal = replacingPrivateBrowser || restorePath != null
@@ -1987,7 +2085,13 @@ class MainActivity : AppCompatActivity() {
         updateNasCacheSummary()
         updateSourcePathDisplay()
         if (isNas) {
-            updateNasEmptyState()
+            updateNasEmptyState(
+                reopenActionGeneration = if (preservingPendingNasReopenOnSwitch) {
+                    pendingNasArchiveReopen?.actionGeneration
+                } else {
+                    null
+                }
+            )
         } else {
             val downloadedDirectory = pendingLocalDownloadDirectory
             pendingLocalDownloadDirectory = null
@@ -2036,8 +2140,11 @@ class MainActivity : AppCompatActivity() {
         val enabled = NasShareStore.isNasEnabled(this)
         sourceSwitchDock.visibility = if (enabled) View.VISIBLE else View.GONE
 
-        if (!enabled && isNasSourceSelected) {
-            selectFileSource(isNas = false)
+        if (!enabled) {
+            invalidateNasInteractions()
+            if (isNasSourceSelected) {
+                selectFileSource(isNas = false)
+            }
         }
     }
 
@@ -2088,9 +2195,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateNasEmptyState() {
+    private fun updateNasEmptyState(reopenActionGeneration: Int? = null) {
         val profiles = runCatching { NasShareStore.load(this) }.getOrNull()
         if (profiles == null) {
+            invalidateNasInteractions()
             availableNasProfiles = emptyList()
             selectedNasProfile = null
             showNasPlaceholder(
@@ -2103,6 +2211,7 @@ class MainActivity : AppCompatActivity() {
 
         availableNasProfiles = profiles
         if (profiles.isEmpty()) {
+            invalidateNasInteractions()
             selectedNasProfile = null
             currentNasRelativePath = ""
             showNasPlaceholder(
@@ -2118,20 +2227,21 @@ class MainActivity : AppCompatActivity() {
         val activeShareId = runCatching { NasShareStore.activeShareId(this) }.getOrNull()
         val profile = profiles.firstOrNull { it.id == activeShareId }
         if (profile != null) {
-            if (previousProfile == null || previousProfile.id != profile.id ||
-                previousProfile.host != profile.host ||
-                previousProfile.shareName != profile.shareName ||
-                previousProfile.username != profile.username
-            ) {
+            val profileChanged = previousProfile == null || !matchesNasProfileIdentity(previousProfile, profile)
+            if (profileChanged) {
+                invalidateNasInteractions()
                 currentNasRelativePath = ""
             }
             selectedNasProfile = profile
             showNasBrowserContent(profiles)
             updateNasPathDisplay()
-            loadNasDirectory()
+            loadNasDirectory(
+                explicitRetryActionGeneration = if (profileChanged) null else reopenActionGeneration
+            )
             return
         }
 
+        invalidateNasInteractions()
         currentNasRelativePath = ""
         selectedNasProfile = null
         showNasPlaceholder(
@@ -2190,6 +2300,86 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun matchesNasProfileIdentity(first: NasShareProfile, second: NasShareProfile): Boolean =
+        first.id == second.id &&
+            first.host == second.host &&
+            first.shareName == second.shareName &&
+            first.username == second.username
+
+    private fun canShowNasDialog(): Boolean = nasActivityForeground && !isFinishing && !isDestroyed
+
+    private fun dismissNasInteractionDialog(expectedDialog: AlertDialog? = null) {
+        val dialog = nasInteractionDialog
+        if (expectedDialog != null && dialog !== expectedDialog) {
+            return
+        }
+        val input = nasInteractionDialogInput
+        nasInteractionDialog = null
+        nasInteractionDialogInput = null
+        input?.text?.clear()
+        dialog?.setOnDismissListener(null)
+        dialog?.dismiss()
+    }
+
+    private fun invalidateNasActionIfCurrent(actionGeneration: Int) {
+        if (activeNasActionGeneration == actionGeneration) {
+            activeNasActionGeneration = null
+        }
+        pendingNasArchiveReopen = pendingNasArchiveReopen?.takeIf {
+            it.actionGeneration != actionGeneration
+        }
+        if (nasActionGeneration == actionGeneration) {
+            nasActionGeneration++
+        }
+    }
+
+    private fun invalidateNasInteractions() {
+        nasActionGeneration++
+        activeNasActionGeneration = null
+        pendingNasArchiveReopen = null
+        dismissNasInteractionDialog()
+    }
+
+    private fun showNasInteractionDialog(
+        actionGeneration: Int,
+        dialog: AlertDialog,
+        input: EditText? = null
+    ): Boolean {
+        dismissNasInteractionDialog()
+        if (!canShowNasDialog() || actionGeneration != nasActionGeneration) {
+            input?.text?.clear()
+            return false
+        }
+        activeNasActionGeneration = actionGeneration
+        nasInteractionDialog = dialog
+        nasInteractionDialogInput = input
+        dialog.setOnDismissListener {
+            if (nasInteractionDialog === dialog) {
+                nasInteractionDialog = null
+                if (nasInteractionDialogInput === input) {
+                    nasInteractionDialogInput = null
+                }
+            }
+            input?.text?.clear()
+            invalidateNasActionIfCurrent(actionGeneration)
+        }
+        return try {
+            dialog.show()
+            true
+        } catch (_: Exception) {
+            if (nasInteractionDialog === dialog) {
+                nasInteractionDialog = null
+                if (nasInteractionDialogInput === input) {
+                    nasInteractionDialogInput = null
+                }
+            }
+            input?.text?.clear()
+            dialog.setOnDismissListener(null)
+            invalidateNasActionIfCurrent(actionGeneration)
+            false
+        }
+    }
+
     private fun selectNasProfile(profile: NasShareProfile) {
         try {
             NasShareStore.setActiveShare(this, profile.id)
@@ -2197,11 +2387,8 @@ class MainActivity : AppCompatActivity() {
             showMessage(R.string.nas_share_enable_failed)
             return
         }
-        pendingNasArchiveReopen = null
-        val targetChanged = selectedNasProfile?.let {
-            it.id != profile.id || it.host != profile.host || it.shareName != profile.shareName ||
-                it.username != profile.username
-        } ?: true
+        invalidateNasInteractions()
+        val targetChanged = selectedNasProfile?.let { !matchesNasProfileIdentity(it, profile) } ?: true
         selectedNasProfile = profile
         if (targetChanged) {
             currentNasRelativePath = ""
@@ -2236,7 +2423,11 @@ class MainActivity : AppCompatActivity() {
         updateSourcePathDisplay()
     }
 
-    private fun reopenNasArchive(file: File, openArchive: Boolean = true) {
+    private fun reopenNasArchive(
+        file: File,
+        openArchive: Boolean = true,
+        openOptions: NasReopenOptions? = null
+    ) {
         if (nasDownloadInProgress || pendingFileTransfer != null) return
         val source = NasCachedArchiveStore.source(this, file)
         if (source == null) {
@@ -2256,39 +2447,130 @@ class MainActivity : AppCompatActivity() {
             showMessage(R.string.nas_cache_share_unavailable)
             return
         }
-        pendingNasArchiveReopen = if (openArchive) NasArchiveReopen(file, source, directory) else null
+        invalidateNasInteractions()
+        val actionGeneration = ++nasActionGeneration
+        val origin = openOptions?.origin ?: NasOpenOrigin.BROWSER
+        val purpose = openOptions?.purpose ?: NasOpenPurpose.BROWSER_OPEN
+        val onHomeReady = openOptions?.onHomeReady
+        val privacyEpoch: Long? = null
+        pendingNasArchiveReopen = if (openArchive) {
+            activeNasActionGeneration = actionGeneration
+            NasArchiveReopen(
+                file = file,
+                source = source,
+                directory = directory,
+                profile = profile,
+                actionGeneration = actionGeneration,
+                privacyEpoch = privacyEpoch,
+                origin = origin,
+                purpose = purpose,
+                onHomeReady = onHomeReady
+            )
+        } else {
+            null
+        }
         selectedNasProfile = profile
         currentNasRelativePath = directory
         if (isNasSourceSelected) {
             showNasBrowserContent(availableNasProfiles)
-            loadNasDirectory()
+            loadNasDirectory(
+                explicitRetryActionGeneration = actionGeneration.takeIf { openArchive }
+            )
         } else {
-            selectFileSource(isNas = true)
+            preservingPendingNasReopenOnSwitch = openArchive
+            try {
+                selectFileSource(isNas = true)
+            } finally {
+                preservingPendingNasReopenOnSwitch = false
+            }
         }
     }
 
-    private fun resumeNasArchive(profile: NasShareProfile, entries: List<NasDirectoryEntry>) {
+    private fun resumeNasArchive(
+        profile: NasShareProfile,
+        entries: List<NasDirectoryEntry>,
+        boundActionGeneration: Int?,
+        boundPrivacyEpoch: Long?
+    ) {
         val request = pendingNasArchiveReopen ?: return
         pendingNasArchiveReopen = null
+        if (boundActionGeneration == null ||
+            request.actionGeneration != boundActionGeneration ||
+            request.actionGeneration != nasActionGeneration ||
+            !canShowNasDialog() ||
+            !isNasSourceSelected ||
+            !matchesNasProfileIdentity(request.profile, profile) ||
+            selectedNasProfile?.let { matchesNasProfileIdentity(it, profile) } != true ||
+            currentNasRelativePath != request.directory ||
+            !matchesBrowserOperationEpoch(request.privacyEpoch) ||
+            boundPrivacyEpoch != request.privacyEpoch
+        ) {
+            invalidateNasActionIfCurrent(request.actionGeneration)
+            boundActionGeneration?.let(::invalidateNasActionIfCurrent)
+            return
+        }
         val entry = entries.firstOrNull { !it.isDirectory && it.relativePath == request.source.relativePath }
         if (entry == null) {
+            invalidateNasActionIfCurrent(request.actionGeneration)
             showMessage(R.string.nas_failure_remote_path_missing)
             return
         }
         val remoteVersion = NasShareArchiveDownloader.cacheFile(
             NasShareArchiveDownloader.cacheDirectory(cacheDir), profile, entry
         )
+        fun createOpenRequest(isNewVersion: Boolean) = NasArchiveOpenRequest(
+            actionGeneration = request.actionGeneration,
+            origin = request.origin,
+            purpose = request.purpose,
+            shareId = profile.id,
+            host = profile.host,
+            shareName = profile.shareName,
+            username = profile.username,
+            directory = request.directory,
+            relativePath = entry.relativePath,
+            expectedVersionSizeBytes = entry.sizeBytes,
+            expectedVersionModifiedAt = entry.modifiedAt,
+            isNewVersion = isNewVersion,
+            privacyEpoch = request.privacyEpoch,
+            onHomeReady = request.onHomeReady
+        )
         if (remoteVersion.absoluteFile == request.file.absoluteFile) {
-            startNasArchiveDownload(entry)
+            startNasArchiveDownload(
+                entry,
+                saveToLocal = false,
+                openRequest = createOpenRequest(isNewVersion = false)
+            )
         } else {
-            AlertDialog.Builder(this)
+            val dialog = AlertDialog.Builder(this)
                 .setTitle(R.string.nas_cache_archive_updated)
                 .setMessage(R.string.nas_cache_archive_updated_message)
                 .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.confirm) { _, _ ->
-                    if (isNasSourceSelected && selectedNasProfile == profile) startNasArchiveDownload(entry)
+                .setPositiveButton(R.string.confirm, null)
+                .createRounded()
+            if (!showNasInteractionDialog(request.actionGeneration, dialog)) return
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                if (nasInteractionDialog !== dialog) {
+                    dialog.setOnDismissListener(null)
+                    dialog.dismiss()
+                    return@setOnClickListener
                 }
-                .showRounded()
+                val stillValid = canShowNasDialog() &&
+                    request.actionGeneration == nasActionGeneration &&
+                    isNasSourceSelected &&
+                    selectedNasProfile?.let { matchesNasProfileIdentity(it, profile) } == true &&
+                    currentNasRelativePath == request.directory &&
+                    matchesBrowserOperationEpoch(request.privacyEpoch)
+                if (!stillValid) {
+                    invalidateNasInteractions()
+                    return@setOnClickListener
+                }
+                dismissNasInteractionDialog(dialog)
+                startNasArchiveDownload(
+                    entry,
+                    saveToLocal = false,
+                    openRequest = createOpenRequest(isNewVersion = true)
+                )
+            }
         }
     }
 
@@ -2299,12 +2581,27 @@ class MainActivity : AppCompatActivity() {
         nasDirectoryLoadInProgress = false
     }
 
-    private fun loadNasDirectory(promptForPassword: Boolean = false) {
+    private fun loadNasDirectory(
+        promptForPassword: Boolean = false,
+        explicitRetryActionGeneration: Int? = null
+    ) {
         val profile = selectedNasProfile ?: return
         val requestedPath = currentNasRelativePath
-        pendingNasArchiveReopen = pendingNasArchiveReopen?.takeIf {
-            it.source.matches(profile) && it.directory == requestedPath
+        val boundActionGeneration = if (explicitRetryActionGeneration == null ||
+            explicitRetryActionGeneration != nasActionGeneration
+        ) {
+            invalidateNasInteractions()
+            null
+        } else {
+            pendingNasArchiveReopen = pendingNasArchiveReopen?.takeIf {
+                it.actionGeneration == explicitRetryActionGeneration &&
+                    it.source.matches(profile) &&
+                    matchesNasProfileIdentity(it.profile, profile) &&
+                    it.directory == requestedPath
+            }
+            explicitRetryActionGeneration
         }
+        val boundPrivacyEpoch = pendingNasArchiveReopen?.privacyEpoch ?: browserOperationEpoch()
         cancelNasDirectoryRequest()
         val generation = nasDirectoryLoadGeneration.get()
         val target = profile to requestedPath
@@ -2395,7 +2692,7 @@ class MainActivity : AppCompatActivity() {
                                 )
                             }
                         }
-                        resumeNasArchive(profile, result.entries)
+                        resumeNasArchive(profile, result.entries, boundActionGeneration, boundPrivacyEpoch)
                     }
                     NasDirectoryLoadResult.PasswordUnavailable -> {
                         displayedNasDirectory = null
@@ -2409,7 +2706,26 @@ class MainActivity : AppCompatActivity() {
                         )
                         if (sessionPasswordNeeded) {
                             btnNasRetry.setText(R.string.nas_enter_password)
-                            if (promptForPassword) showNasSessionPasswordDialog(profile) { loadNasDirectory() }
+                            if (promptForPassword) {
+                                val canPrompt = canShowNasDialog() &&
+                                    matchesBrowserOperationEpoch(boundPrivacyEpoch) &&
+                                    (boundActionGeneration == null || boundActionGeneration == nasActionGeneration)
+                                if (canPrompt) {
+                                    val dialogGeneration = boundActionGeneration ?: ++nasActionGeneration
+                                    showNasSessionPasswordDialog(
+                                        profile = profile,
+                                        expectedPath = requestedPath,
+                                        actionGeneration = dialogGeneration,
+                                        privacyEpoch = boundPrivacyEpoch
+                                    ) {
+                                        loadNasDirectory(explicitRetryActionGeneration = dialogGeneration)
+                                    }
+                                } else {
+                                    boundActionGeneration?.let(::invalidateNasActionIfCurrent)
+                                }
+                            }
+                        } else {
+                            boundActionGeneration?.let(::invalidateNasActionIfCurrent)
                         }
                     }
                     is NasDirectoryLoadResult.Failed -> {
@@ -2444,8 +2760,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showNasSessionPasswordDialog(profile: NasShareProfile, retry: () -> Unit) {
-        if (isFinishing || isDestroyed) return
+    private fun showNasSessionPasswordDialog(
+        profile: NasShareProfile,
+        expectedPath: String,
+        actionGeneration: Int,
+        privacyEpoch: Long?,
+        retry: () -> Unit
+    ) {
+        if (!canShowNasDialog() || actionGeneration != nasActionGeneration) return
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled = false
@@ -2458,26 +2780,54 @@ class MainActivity : AppCompatActivity() {
             .setView(input)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.confirm, null)
-            .showRounded()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            .createRounded()
+        if (!showNasInteractionDialog(actionGeneration, dialog, input)) return
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            if (nasInteractionDialog !== dialog) {
+                input.text.clear()
+                dialog.setOnDismissListener(null)
+                dialog.dismiss()
+                return@setOnClickListener
+            }
             val password = input.text.toString()
             if (password.isEmpty()) {
                 input.error = getString(R.string.nas_enter_password)
                 return@setOnClickListener
             }
-            dialog.dismiss()
-            if (isNasSourceSelected && selectedNasProfile == profile) {
-                NasShareStore.setSessionPassword(profile, password)
-                retry()
+            val stillValid = canShowNasDialog() &&
+                actionGeneration == nasActionGeneration &&
+                isNasSourceSelected &&
+                selectedNasProfile?.let { matchesNasProfileIdentity(it, profile) } == true &&
+                currentNasRelativePath == expectedPath &&
+                matchesBrowserOperationEpoch(privacyEpoch)
+            if (!stillValid) {
+                invalidateNasInteractions()
+                return@setOnClickListener
             }
+            dismissNasInteractionDialog(dialog)
+            NasShareStore.setSessionPassword(profile, password)
+            retry()
         }
     }
 
     private fun startNasArchiveDownload(
         entry: NasDirectoryEntry,
-        saveToLocal: Boolean = false
+        saveToLocal: Boolean = false,
+        openRequest: NasArchiveOpenRequest? = null
     ) {
+        val privacyEpoch = openRequest?.privacyEpoch ?: browserOperationEpoch()
+        if (openRequest != null && (
+                openRequest.actionGeneration != nasActionGeneration ||
+                    !canShowNasDialog() ||
+                    !isNasSourceSelected ||
+                    !matchesBrowserOperationEpoch(privacyEpoch)
+                )
+        ) {
+            invalidateNasActionIfCurrent(openRequest.actionGeneration)
+            return
+        }
         if (nasDownloadInProgress || entry.sizeBytes <= 0L) {
+            openRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
             showMessage(
                 if (saveToLocal) R.string.nas_download_to_local_failed
                 else R.string.nas_download_failed
@@ -2485,6 +2835,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (saveToLocal && !Environment.isExternalStorageManager()) {
+            openRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
             AlertDialog.Builder(this)
                 .setTitle(R.string.storage_permission_title)
                 .setMessage(R.string.storage_permission_message)
@@ -2500,20 +2851,65 @@ class MainActivity : AppCompatActivity() {
             try {
                 NasShareArchiveDownloader.resolveLocalDownloadDirectory(this, NasShareStore.downloadPath(this))
             } catch (_: Exception) {
+                openRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
                 showMessage(R.string.nas_download_path_choose_ordinary)
                 return
             }
         } else cacheRoot
         val profile = selectedNasProfile ?: run {
+            openRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
             showMessage(R.string.nas_directory_password_required)
             return
         }
+        if (openRequest != null && (
+                !openRequest.matchesProfile(profile) ||
+                    currentNasRelativePath != openRequest.directory ||
+                    openRequest.relativePath != entry.relativePath ||
+                    (openRequest.expectedVersionSizeBytes != null &&
+                        openRequest.expectedVersionSizeBytes != entry.sizeBytes) ||
+                    (openRequest.expectedVersionModifiedAt != null &&
+                        openRequest.expectedVersionModifiedAt != entry.modifiedAt)
+                )
+        ) {
+            invalidateNasActionIfCurrent(openRequest.actionGeneration)
+            return
+        }
+        val effectiveRequest = openRequest ?: if (!saveToLocal) {
+            dismissNasInteractionDialog()
+            val actionGeneration = ++nasActionGeneration
+            activeNasActionGeneration = actionGeneration
+            NasArchiveOpenRequest(
+                actionGeneration = actionGeneration,
+                origin = NasOpenOrigin.BROWSER,
+                purpose = NasOpenPurpose.BROWSER_OPEN,
+                shareId = profile.id,
+                host = profile.host,
+                shareName = profile.shareName,
+                username = profile.username,
+                directory = currentNasRelativePath,
+                relativePath = entry.relativePath,
+                expectedVersionSizeBytes = entry.sizeBytes,
+                expectedVersionModifiedAt = entry.modifiedAt,
+                isNewVersion = false,
+                privacyEpoch = privacyEpoch
+            )
+        } else null
+        val requestDirectory = effectiveRequest?.directory ?: currentNasRelativePath
         val password = resolveNasAccessPassword(profile)
         if (password == null) {
             if (profile.rememberPassword) {
+                effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
                 showMessage(R.string.nas_directory_password_required)
             } else {
-                showNasSessionPasswordDialog(profile) { startNasArchiveDownload(entry, saveToLocal) }
+                val promptGeneration = effectiveRequest?.actionGeneration ?: ++nasActionGeneration
+                showNasSessionPasswordDialog(
+                    profile = profile,
+                    expectedPath = requestDirectory,
+                    actionGeneration = promptGeneration,
+                    privacyEpoch = privacyEpoch
+                ) {
+                    startNasArchiveDownload(entry, saveToLocal, effectiveRequest)
+                }
             }
             return
         }
@@ -2527,140 +2923,257 @@ class MainActivity : AppCompatActivity() {
                 NasShareArchiveDownloader.cacheFile(cacheRoot, profile, entry)
             }
         } catch (exception: Exception) {
-            android.util.Log.e("ComicLabNAS", "Invalid NAS archive path", exception)
-            showNasFailureDialog(NasFailureClassifier.classify(exception))
+            val failure = NasFailureClassifier.classify(exception)
+            val diagnostic = failure.diagnosticCode ?: exception.javaClass.simpleName
+            android.util.Log.e("ComicLabNAS", "Invalid NAS archive path ($diagnostic)")
+            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+            showNasFailureDialog(failure)
             return
         }
-        val cached = !saveToLocal && destination.isFile && destination.length() == entry.sizeBytes
+        val cachedBeforeSubmit = !saveToLocal && destination.isFile && destination.length() == entry.sizeBytes
         try {
             if (saveToLocal) NasShareArchiveDownloader.requireOrdinaryLocalPath(this, destination)
-            if (!cached) NasShareArchiveDownloader.checkAvailableSpace(destinationDirectory, entry.sizeBytes)
+            if (!cachedBeforeSubmit) NasShareArchiveDownloader.checkAvailableSpace(destinationDirectory, entry.sizeBytes)
         } catch (_: NasShareArchiveDownloader.LocalDownloadPathException) {
+            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
             showMessage(R.string.nas_download_path_choose_ordinary)
             return
         } catch (exception: NasShareArchiveDownloader.InsufficientStorageException) {
+            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
             showNasDownloadInsufficientSpace(exception.requiredBytes, exception.availableBytes)
             return
         } catch (exception: Exception) {
-            android.util.Log.e("ComicLabNAS", "Could not prepare NAS download directory", exception)
-            showNasFailureDialog(
-                if (saveToLocal) NasFailureClassifier.localPathFailure(exception)
-                else NasFailureClassifier.classify(exception)
-            )
+            val failure = if (saveToLocal) NasFailureClassifier.localPathFailure(exception)
+            else NasFailureClassifier.classify(exception)
+            val diagnostic = failure.diagnosticCode ?: exception.javaClass.simpleName
+            android.util.Log.e("ComicLabNAS", "Could not prepare NAS download directory ($diagnostic)")
+            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+            showNasFailureDialog(failure)
             return
         }
 
+        val expectedCacheCanonical = if (!saveToLocal) {
+            runCatching { destination.canonicalFile }.getOrNull()
+        } else null
         val cancellation = NasDownloadCancellation()
         val generation = ++nasDownloadGeneration
         nasDownloadCancellation = cancellation
         nasDownloadInProgress = true
-        showNasDownloadProgress(entry, cancellation)
+        showNasDownloadProgress(entry, cancellation, effectiveRequest?.actionGeneration)
         updateFileTransferToolbar()
-        nasDownloadExecutor.execute {
-            val result = try {
-                val publicParts = if (saveToLocal) {
-                    (NasPublicDownloadPartJournal.openIfWritable(applicationContext)
-                        ?: throw SecurityException("Public storage is unavailable")).also { it.recover() }
-                } else null
-                val file = NasShareArchiveDownloader.download(
-                    profile = profile,
-                    password = password,
-                    entry = entry,
-                    destination = destination,
-                    cancellation = cancellation,
-                    cleanupRoot = if (saveToLocal) null else destinationDirectory,
-                    replaceExisting = !saveToLocal,
-                    publicParts = publicParts
-                ) { downloadedBytes, totalBytes ->
-                    reportNasDownloadProgress(generation, entry.name, downloadedBytes, totalBytes)
+        try {
+            nasDownloadExecutor.execute {
+                var actuallyDownloaded = false
+                val result = try {
+                    val publicParts = if (saveToLocal) {
+                        (NasPublicDownloadPartJournal.openIfWritable(applicationContext)
+                            ?: throw SecurityException("Public storage is unavailable")).also { it.recover() }
+                    } else null
+                    val file = NasShareArchiveDownloader.download(
+                        profile = profile,
+                        password = password,
+                        entry = entry,
+                        destination = destination,
+                        cancellation = cancellation,
+                        cleanupRoot = if (saveToLocal) null else destinationDirectory,
+                        replaceExisting = !saveToLocal,
+                        publicParts = publicParts
+                    ) { downloadedBytes, totalBytes ->
+                        if (downloadedBytes > 0L) {
+                            actuallyDownloaded = true
+                        }
+                        reportNasDownloadProgress(generation, entry.name, downloadedBytes, totalBytes)
+                    }
+                    if (!saveToLocal) {
+                        NasCachedArchiveStore.prepareForReading(
+                            applicationContext,
+                            file,
+                            profile,
+                            entry,
+                            downloaded = actuallyDownloaded
+                        )
+                    }
+                    val hasSavedProgress = if (
+                        !saveToLocal &&
+                        effectiveRequest?.purpose == NasOpenPurpose.HOME_FAVORITE_OPEN &&
+                        !effectiveRequest.isNewVersion
+                    ) {
+                        ReaderProgressStore.hasSavedReadingProgress(applicationContext, file)
+                    } else {
+                        false
+                    }
+                    NasDownloadResult.Completed(
+                        file = file,
+                        openForReading = !saveToLocal,
+                        hasSavedProgress = hasSavedProgress
+                    )
+                } catch (exception: NasShareArchiveDownloader.InsufficientStorageException) {
+                    NasDownloadResult.InsufficientSpace(
+                        exception.requiredBytes,
+                        exception.availableBytes
+                    )
+                } catch (_: NasShareArchiveDownloader.DownloadCancelledException) {
+                    NasDownloadResult.Cancelled
+                } catch (_: NasShareArchiveDownloader.RemoteVersionChangedException) {
+                    NasDownloadResult.RemoteVersionChanged
+                } catch (_: NasShareArchiveDownloader.LocalDownloadPathException) {
+                    NasDownloadResult.InvalidLocalPath
+                } catch (exception: Exception) {
+                    val failure = NasFailureClassifier.classify(exception, localDownload = saveToLocal)
+                    discardRejectedNasPassword(profile, password, failure)
+                    NasDownloadResult.Failed(
+                        exception = exception,
+                        failure = failure
+                    )
                 }
-                if (!saveToLocal) {
-                    NasCachedArchiveStore.prepareForReading(applicationContext, file, profile, entry, downloaded = !cached)
-                }
-                NasDownloadResult.Completed(file, openForReading = !saveToLocal)
-            } catch (exception: NasShareArchiveDownloader.InsufficientStorageException) {
-                NasDownloadResult.InsufficientSpace(
-                    exception.requiredBytes,
-                    exception.availableBytes
-                )
-            } catch (_: NasShareArchiveDownloader.DownloadCancelledException) {
-                NasDownloadResult.Cancelled
-            } catch (_: NasShareArchiveDownloader.RemoteVersionChangedException) {
-                NasDownloadResult.RemoteVersionChanged
-            } catch (_: NasShareArchiveDownloader.LocalDownloadPathException) {
-                NasDownloadResult.InvalidLocalPath
-            } catch (exception: Exception) {
-                val failure = NasFailureClassifier.classify(exception, localDownload = saveToLocal)
-                discardRejectedNasPassword(profile, password, failure)
-                NasDownloadResult.Failed(
-                    exception = exception,
-                    failure = failure
-                )
-            }
 
-            runOnUiThread {
-                if (generation != nasDownloadGeneration) return@runOnUiThread
-                nasDownloadInProgress = false
-                nasDownloadCancellation = null
-                dismissNasDownloadProgress()
-                updateFileTransferToolbar()
-                if (isDestroyed || isFinishing) return@runOnUiThread
+                runOnUiThread {
+                    if (generation != nasDownloadGeneration) return@runOnUiThread
+                    nasDownloadInProgress = false
+                    nasDownloadCancellation = null
+                    dismissNasDownloadProgress()
+                    updateFileTransferToolbar()
+                    if (isDestroyed || isFinishing) {
+                        effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+                        return@runOnUiThread
+                    }
 
-                when (result) {
-                    is NasDownloadResult.Completed -> {
-                        if (result.openForReading && selectedNasProfile?.id == profile.id) {
-                            openMangaPreview(result.file)
-                        } else if (!result.openForReading) {
-                            if (runCatching {
-                                    NasShareArchiveDownloader.requireOrdinaryLocalPath(this, result.file)
-                                }.isFailure
-                            ) {
-                                showMessage(R.string.nas_download_path_choose_ordinary)
-                                return@runOnUiThread
+                    when (result) {
+                        is NasDownloadResult.Completed -> {
+                            if (result.openForReading) {
+                                val request = effectiveRequest
+                                val currentProfile = selectedNasProfile
+                                val requestValid = request != null &&
+                                    request.actionGeneration == nasActionGeneration &&
+                                    canShowNasDialog() &&
+                                    isNasSourceSelected &&
+                                    currentProfile != null &&
+                                    request.matchesProfile(currentProfile) &&
+                                    currentNasRelativePath == request.directory &&
+                                    matchesBrowserOperationEpoch(request.privacyEpoch) &&
+                                    result.file.isFile &&
+                                    expectedCacheCanonical != null &&
+                                    runCatching {
+                                        result.file.canonicalFile == expectedCacheCanonical
+                                    }.getOrDefault(false) &&
+                                    PrivacyAccessGuard.isOrdinaryBookPath(this, result.file)
+                                request?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+                                if (!requestValid) {
+                                    return@runOnUiThread
+                                }
+                                val validatedRequest = checkNotNull(request)
+                                if (validatedRequest.origin == NasOpenOrigin.HOME) {
+                                    validatedRequest.onHomeReady?.invoke(
+                                        NasPreparedOpenResult(
+                                            file = result.file,
+                                            hasSavedProgress = result.hasSavedProgress
+                                        )
+                                    )
+                                } else {
+                                    openMangaPreview(result.file)
+                                }
+                            } else {
+                                if (runCatching {
+                                        NasShareArchiveDownloader.requireOrdinaryLocalPath(this, result.file)
+                                    }.isFailure
+                                ) {
+                                    showMessage(R.string.nas_download_path_choose_ordinary)
+                                    return@runOnUiThread
+                                }
+                                val downloadedDirectory = result.file.parentFile
+                                invalidateDirectoryChildCount(downloadedDirectory)
+                                pendingLocalDownloadDirectory = downloadedDirectory
+                                showMessage(
+                                    getString(R.string.nas_download_to_local_success, result.file.name)
+                                )
                             }
-                            val downloadedDirectory = result.file.parentFile
-                            invalidateDirectoryChildCount(downloadedDirectory)
-                            pendingLocalDownloadDirectory = downloadedDirectory
-                            showMessage(
-                                getString(R.string.nas_download_to_local_success, result.file.name)
+                        }
+
+                        is NasDownloadResult.InsufficientSpace -> {
+                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+                            showNasDownloadInsufficientSpace(
+                                result.requiredBytes,
+                                result.availableBytes
                             )
                         }
-                    }
 
-                    is NasDownloadResult.InsufficientSpace -> showNasDownloadInsufficientSpace(
-                        result.requiredBytes,
-                        result.availableBytes
-                    )
+                        NasDownloadResult.Cancelled -> {
+                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+                            showMessage(R.string.nas_download_cancelled)
+                        }
 
-                    NasDownloadResult.Cancelled -> showMessage(R.string.nas_download_cancelled)
+                        NasDownloadResult.InvalidLocalPath -> {
+                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+                            showMessage(R.string.nas_download_path_choose_ordinary)
+                        }
 
-                    NasDownloadResult.InvalidLocalPath -> showMessage(R.string.nas_download_path_choose_ordinary)
+                        NasDownloadResult.RemoteVersionChanged -> {
+                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+                            showNasRemoteVersionChangedDialog(profile, requestDirectory, privacyEpoch)
+                        }
 
-                    NasDownloadResult.RemoteVersionChanged -> {
-                        AlertDialog.Builder(this)
-                            .setTitle(R.string.nas_cache_archive_updated)
-                            .setMessage(R.string.nas_download_version_changed)
-                            .setNegativeButton(R.string.cancel, null)
-                            .setPositiveButton(R.string.nas_refresh_directory) { _, _ ->
-                                if (isNasSourceSelected && selectedNasProfile == profile) loadNasDirectory()
-                            }
-                            .showRounded()
-                    }
-
-                    is NasDownloadResult.Failed -> {
-                        android.util.Log.e(
-                            "ComicLabNAS",
-                            "NAS archive download failed: ${entry.relativePath}",
-                            result.exception
-                        )
-                        showNasFailureDialog(result.failure)
+                        is NasDownloadResult.Failed -> {
+                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+                            val diagnostic = result.failure.diagnosticCode ?: result.exception.javaClass.simpleName
+                            android.util.Log.e(
+                                "ComicLabNAS",
+                                "NAS archive download failed ($diagnostic)"
+                            )
+                            showNasFailureDialog(result.failure)
+                        }
                     }
                 }
             }
+        } catch (exception: Exception) {
+            nasDownloadInProgress = false
+            nasDownloadCancellation = null
+            dismissNasDownloadProgress()
+            updateFileTransferToolbar()
+            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+            showNasFailureDialog(NasFailureClassifier.classify(exception, localDownload = saveToLocal))
         }
     }
 
-    private fun showNasDownloadProgress(entry: NasDirectoryEntry, cancellation: NasDownloadCancellation) {
+    private fun showNasRemoteVersionChangedDialog(
+        profile: NasShareProfile,
+        expectedPath: String,
+        privacyEpoch: Long?
+    ) {
+        if (!canShowNasDialog()) return
+        val refreshGeneration = ++nasActionGeneration
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.nas_cache_archive_updated)
+            .setMessage(R.string.nas_download_version_changed)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.nas_refresh_directory, null)
+            .createRounded()
+        if (!showNasInteractionDialog(refreshGeneration, dialog)) return
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            if (nasInteractionDialog !== dialog) {
+                dialog.setOnDismissListener(null)
+                dialog.dismiss()
+                return@setOnClickListener
+            }
+            val stillValid = canShowNasDialog() &&
+                refreshGeneration == nasActionGeneration &&
+                isNasSourceSelected &&
+                selectedNasProfile?.let { matchesNasProfileIdentity(it, profile) } == true &&
+                currentNasRelativePath == expectedPath &&
+                matchesBrowserOperationEpoch(privacyEpoch)
+            if (!stillValid) {
+                invalidateNasInteractions()
+                return@setOnClickListener
+            }
+            dismissNasInteractionDialog(dialog)
+            loadNasDirectory()
+        }
+    }
+
+    private fun showNasDownloadProgress(
+        entry: NasDirectoryEntry,
+        cancellation: NasDownloadCancellation,
+        actionGeneration: Int? = null
+    ) {
         val content = layoutInflater.inflate(R.layout.dialog_file_operation_progress, null)
         nasDownloadProgressStatus = content.findViewById(R.id.tvFileOperationProgressStatus)
         nasDownloadProgressBar = content.findViewById(R.id.progressFileOperation)
@@ -2684,6 +3197,7 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener { button ->
             val accepted = cancellation.cancel()
+            actionGeneration?.let(::invalidateNasActionIfCurrent)
             button.isEnabled = false
             nasDownloadProgressStatus?.setText(
                 if (accepted) R.string.nas_download_cancelling else R.string.nas_download_finishing
@@ -3080,7 +3594,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showNasFailureDialog(failure: NasFailureDetails) {
-        if (isFinishing || isDestroyed) return
+        if (!canShowNasDialog()) return
         AlertDialog.Builder(this)
             .setTitle(R.string.nas_failure_title)
             .setMessage(NasFailureClassifier.format(this, failure))

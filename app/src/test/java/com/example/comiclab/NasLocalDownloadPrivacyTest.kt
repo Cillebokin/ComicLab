@@ -117,7 +117,8 @@ class NasLocalDownloadPrivacyTest {
             ReflectionHelpers.setField(activity, "selectedNasProfile", profile.copy(username = ""))
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "startNasArchiveDownload",
                 ReflectionHelpers.ClassParameter.from(NasDirectoryEntry::class.java, archive),
-                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true))
+                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true),
+                ReflectionHelpers.ClassParameter.from(MainActivity.NasArchiveOpenRequest::class.java, null))
 
             assertFalse(File(root, relativePath).exists())
             assertFalse(ReflectionHelpers.getField(activity, "nasDownloadInProgress"))
@@ -274,7 +275,8 @@ class NasLocalDownloadPrivacyTest {
             awaitDirectory(activity)
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "reopenNasArchive",
                 ReflectionHelpers.ClassParameter.from(File::class.java, file),
-                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true))
+                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true),
+                ReflectionHelpers.ClassParameter.from(MainActivity.NasReopenOptions::class.java, null))
 
             assertFalse(PrivacySessionManager.isUnlocked)
             assertNasSelected(activity)
