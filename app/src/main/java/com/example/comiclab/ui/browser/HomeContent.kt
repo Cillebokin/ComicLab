@@ -1,0 +1,1374 @@
+package com.example.comiclab.ui.browser
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.PopupWindow
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.widget.NestedScrollView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.example.comiclab.ComicArchive
+import com.example.comiclab.R
+import com.example.comiclab.core.concurrent.BoundedKeyedTaskQueue
+import com.example.comiclab.core.nas.NasCachedArchiveStore
+import com.example.comiclab.core.store.EbookProgressStore
+import com.example.comiclab.core.store.FavoriteComicStore
+import com.example.comiclab.core.store.FavoritePathStore
+import com.example.comiclab.core.store.ReaderProgressStore
+import com.example.comiclab.core.store.ReadingHistoryStore
+import com.example.comiclab.ebook.EbookReaderProgressMapper
+import com.example.comiclab.ebook.ReaderFileDetector
+import com.example.comiclab.ui.browser.panels.captureOrdinaryBookTarget
+import com.example.comiclab.ui.browser.panels.captureOrdinaryDirectoryTarget
+import com.example.comiclab.ui.browser.panels.bindOrdinaryEbookIcon
+import com.example.comiclab.ui.browser.panels.formatOrdinaryMissingNasSubtitle
+import com.example.comiclab.ui.browser.panels.formatOrdinaryPanelDate
+import com.example.comiclab.ui.common.RoundedPopupMenu
+import com.example.comiclab.ui.privacy.PrivacyAccessGuard
+import com.example.comiclab.ui.privacy.PrivacySessionManager
+import java.io.File
+import java.util.Collections
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
+
+internal enum class HomeBookSection {
+    HERO,
+    RECENT,
+    FAVORITES
+}
+
+internal enum class HomeBookAction {
+    HISTORY_RESUME,
+    FAVORITE_OPEN,
+    PREVIEW,
+    LOCATE
+}
+
+internal sealed interface HomeBookProgress {
+    data object Hidden : HomeBookProgress
+    data object MissingNasCache : HomeBookProgress
+    data class MangaPages(val readPages: Int, val totalPages: Int) : HomeBookProgress
+    data class EbookPercent(val sliderProgress: Int, val sliderMax: Int) : HomeBookProgress
+}
+
+internal data class HomeBookEntry(
+    val file: File,
+    val title: String,
+    val timestamp: Long,
+    val target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
+    val domain: PrivacyAccessGuard.OrdinaryBookDomain,
+    val versionKey: String,
+    val progress: HomeBookProgress
+)
+
+internal data class HomePathEntry(
+    val item: FavoritePathStore.Item,
+    val target: PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget
+)
+
+/**
+ * 首页独立内容视图与数据绑定控制器。
+ *
+ * 负责以只读方式投影普通域的历史、收藏漫画与本地收藏路径，协调后台合并刷新、
+ * 分绑定隔离封面加载、普通域操作菜单及纵横滚动位置保留。
+ */
+internal class HomeContent(
+    private val context: Context,
+    private val rootView: View,
+    private val snapshotExecutor: ExecutorService,
+    private val callbacks: Callbacks
+) {
+    interface Callbacks {
+        fun isActive(): Boolean
+        fun isNasFeatureEnabled(): Boolean
+        fun onOpenBook(entry: HomeBookEntry, action: HomeBookAction)
+        fun onOpenFavoritePath(entry: HomePathEntry)
+        fun onOpenAllHistory(ordinaryItems: List<ReadingHistoryStore.Item>)
+        fun onOpenAllFavorites(ordinaryItems: List<FavoriteComicStore.Item>)
+        fun onOpenAllPaths(ordinaryItems: List<FavoritePathStore.Item>)
+        fun onBrowseLocal()
+        fun onBrowseNas()
+        fun onRequestStoragePermission()
+        fun onOrdinaryDataChanged() {}
+    }
+
+    private sealed interface SectionData<out T> {
+        data class Success<T>(val items: List<T>) : SectionData<T>
+        data object Failure : SectionData<Nothing>
+    }
+
+    private data class SnapshotResult(
+        val generation: Int,
+        val hasStoragePermission: Boolean,
+        val historyData: SectionData<HistoryProjection>,
+        val favoriteData: SectionData<FavoriteProjection>,
+        val pathData: SectionData<HomePathEntry>
+    )
+
+    private data class HistoryProjection(
+        val item: ReadingHistoryStore.Item,
+        val entry: HomeBookEntry
+    )
+
+    private data class FavoriteProjection(
+        val item: FavoriteComicStore.Item,
+        val entry: HomeBookEntry
+    )
+
+    private class RunningSnapshot(
+        val generation: Int,
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var future: Future<*>? = null
+    )
+
+    private data class HorizontalScrollAnchor(
+        val position: Int,
+        val offset: Int
+    )
+
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val coverCache = object : LruCache<String, Bitmap>(COVER_CACHE_SIZE) {}
+    private val pageCounts = object : LruCache<String, Int>(COVER_CACHE_SIZE) {}
+    private val failedCovers = Collections.synchronizedSet(mutableSetOf<String>())
+    private val loadingCoverKeys = Collections.synchronizedSet(mutableSetOf<String>())
+    private var coverTasks: BoundedKeyedTaskQueue? = null
+
+    private val scrollRoot: NestedScrollView = rootView.findViewById(R.id.homeContentRoot)
+    private val cardPermission: View = rootView.findViewById(R.id.cardHomePermission)
+    private val btnGrantPermission: Button = rootView.findViewById(R.id.btnHomeGrantPermission)
+
+    private val layoutHeroContent: View = rootView.findViewById(R.id.layoutHomeHeroContent)
+    private val imgHeroCover: ImageView = rootView.findViewById(R.id.imgHomeHeroCover)
+    private val tvHeroTitle: TextView = rootView.findViewById(R.id.tvHomeHeroTitle)
+    private val tvHeroMeta: TextView = rootView.findViewById(R.id.tvHomeHeroMeta)
+    private val tvHeroProgressText: TextView = rootView.findViewById(R.id.tvHomeHeroProgressText)
+    private val progressHero: ProgressBar = rootView.findViewById(R.id.progressHomeHero)
+    private val btnHeroContinue: Button = rootView.findViewById(R.id.btnHomeHeroContinue)
+    private val layoutHeroEmpty: View = rootView.findViewById(R.id.layoutHomeHeroEmpty)
+    private val btnHeroBrowseLocal: Button = rootView.findViewById(R.id.btnHomeHeroBrowseLocal)
+    private val btnHeroBrowseNas: Button = rootView.findViewById(R.id.btnHomeHeroBrowseNas)
+    private val layoutHeroError: View = rootView.findViewById(R.id.layoutHomeHeroError)
+    private val btnHeroRetry: Button = rootView.findViewById(R.id.btnHomeHeroRetry)
+
+    private val btnRecentAll: View = rootView.findViewById(R.id.btnHomeRecentAll)
+    private val listRecent: RecyclerView = rootView.findViewById(R.id.listHomeRecent)
+    private val tvRecentEmpty: View = rootView.findViewById(R.id.tvHomeRecentEmpty)
+    private val layoutRecentError: View = rootView.findViewById(R.id.layoutHomeRecentError)
+    private val btnRecentRetry: Button = rootView.findViewById(R.id.btnHomeRecentRetry)
+
+    private val btnFavoritesAll: View = rootView.findViewById(R.id.btnHomeFavoritesAll)
+    private val listFavorites: RecyclerView = rootView.findViewById(R.id.listHomeFavorites)
+    private val layoutFavoritesEmpty: View = rootView.findViewById(R.id.layoutHomeFavoritesEmpty)
+    private val btnFavoritesBrowseLocal: Button = rootView.findViewById(R.id.btnHomeFavoritesBrowseLocal)
+    private val layoutFavoritesError: View = rootView.findViewById(R.id.layoutHomeFavoritesError)
+    private val btnFavoritesRetry: Button = rootView.findViewById(R.id.btnHomeFavoritesRetry)
+
+    private val btnPathsAll: View = rootView.findViewById(R.id.btnHomePathsAll)
+    private val layoutPathsGrid: View = rootView.findViewById(R.id.layoutHomePathsGrid)
+    private val layoutPathSlot0: View = rootView.findViewById(R.id.layoutHomePathSlot0)
+    private val tvPathName0: TextView = rootView.findViewById(R.id.tvHomePathName0)
+    private val tvPathMeta0: TextView = rootView.findViewById(R.id.tvHomePathMeta0)
+    private val layoutPathSlot1: View = rootView.findViewById(R.id.layoutHomePathSlot1)
+    private val tvPathName1: TextView = rootView.findViewById(R.id.tvHomePathName1)
+    private val tvPathMeta1: TextView = rootView.findViewById(R.id.tvHomePathMeta1)
+    private val tvPathsEmpty: View = rootView.findViewById(R.id.tvHomePathsEmpty)
+    private val layoutPathsError: View = rootView.findViewById(R.id.layoutHomePathsError)
+    private val btnPathsRetry: Button = rootView.findViewById(R.id.btnHomePathsRetry)
+
+    private val recentLayoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
+    private val favoritesLayoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
+    private val recentAdapter = HomeBookShelfAdapter(HomeBookSection.RECENT)
+    private val favoritesAdapter = HomeBookShelfAdapter(HomeBookSection.FAVORITES)
+
+    private var isShowing = false
+    private var destroyed = false
+    private var listenersRegistered = false
+    private var displayGeneration = 0
+    private var currentEpoch = PrivacySessionManager.sessionEpoch
+    private var runningSnapshot: RunningSnapshot? = null
+    private var pendingRefresh = false
+    private var activeContextMenu: PopupWindow? = null
+
+    private var hasStoragePermission = Environment.isExternalStorageManager()
+    private var heroEntry: HomeBookEntry? = null
+    private var historySectionData: SectionData<HistoryProjection> = SectionData.Success(emptyList())
+    private var favoriteSectionData: SectionData<FavoriteProjection> = SectionData.Success(emptyList())
+    private var pathSectionData: SectionData<HomePathEntry> = SectionData.Success(emptyList())
+
+    private var savedVerticalScrollY = 0
+    private var savedRecentAnchor: HorizontalScrollAnchor? = null
+    private var savedFavoritesAnchor: HorizontalScrollAnchor? = null
+
+    private val scheduledRefresh = Runnable {
+        if (!destroyed && isShowing && callbacks.isActive()) {
+            requestRefresh()
+        }
+    }
+
+    private val progressListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (destroyed || !isShowing || !callbacks.isActive()) return@OnSharedPreferenceChangeListener
+        mainHandler.removeCallbacks(scheduledRefresh)
+        mainHandler.post(scheduledRefresh)
+    }
+
+    init {
+        listRecent.layoutManager = recentLayoutManager
+        listRecent.adapter = recentAdapter
+        listFavorites.layoutManager = favoritesLayoutManager
+        listFavorites.adapter = favoritesAdapter
+
+        btnGrantPermission.setOnClickListener {
+            if (!isOperational()) return@setOnClickListener
+            callbacks.onRequestStoragePermission()
+        }
+        btnHeroBrowseLocal.setOnClickListener {
+            if (!isOperational()) return@setOnClickListener
+            callbacks.onBrowseLocal()
+        }
+        btnHeroBrowseNas.setOnClickListener {
+            if (!isOperational()) return@setOnClickListener
+            callbacks.onBrowseNas()
+        }
+        btnFavoritesBrowseLocal.setOnClickListener {
+            if (!isOperational()) return@setOnClickListener
+            callbacks.onBrowseLocal()
+        }
+
+        val retryAction = View.OnClickListener {
+            if (!isOperational()) return@OnClickListener
+            requestRefresh()
+        }
+        btnHeroRetry.setOnClickListener(retryAction)
+        btnRecentRetry.setOnClickListener(retryAction)
+        btnFavoritesRetry.setOnClickListener(retryAction)
+        btnPathsRetry.setOnClickListener(retryAction)
+
+        btnRecentAll.setOnClickListener {
+            if (!isOperational()) return@setOnClickListener
+            val items = (historySectionData as? SectionData.Success)?.items?.map { it.item } ?: return@setOnClickListener
+            callbacks.onOpenAllHistory(items)
+        }
+        btnFavoritesAll.setOnClickListener {
+            if (!isOperational()) return@setOnClickListener
+            val items = (favoriteSectionData as? SectionData.Success)?.items?.map { it.item } ?: return@setOnClickListener
+            callbacks.onOpenAllFavorites(items)
+        }
+        btnPathsAll.setOnClickListener {
+            if (!isOperational()) return@setOnClickListener
+            val items = (pathSectionData as? SectionData.Success)?.items?.map { it.item } ?: return@setOnClickListener
+            callbacks.onOpenAllPaths(items)
+        }
+    }
+
+    fun onShow() {
+        if (destroyed) return
+        isShowing = true
+        currentEpoch = PrivacySessionManager.sessionEpoch
+        ensureCoverQueue()
+        registerProgressListeners()
+        requestRefresh()
+    }
+
+    fun onHide() {
+        if (!isShowing && activeContextMenu == null && runningSnapshot == null) {
+            unregisterProgressListeners()
+            return
+        }
+        captureScrollAnchors()
+        concealInternal(clearAnchors = false)
+        isShowing = false
+    }
+
+    fun onStop() {
+        captureScrollAnchors()
+        concealInternal(clearAnchors = false)
+        isShowing = false
+    }
+
+    fun requestRefresh() {
+        if (destroyed || !isShowing || !callbacks.isActive()) return
+        currentEpoch = PrivacySessionManager.sessionEpoch
+        if (runningSnapshot != null) {
+            pendingRefresh = true
+            return
+        }
+        startSnapshotLoad(displayGeneration)
+    }
+
+    fun invalidateAndConceal() {
+        if (destroyed) return
+        captureScrollAnchors()
+        concealInternal(clearAnchors = false)
+        if (isShowing && callbacks.isActive()) {
+            requestRefresh()
+        }
+    }
+
+    fun onPermissionStateChanged() {
+        if (destroyed) return
+        invalidateAndConceal()
+    }
+
+    fun destroy() {
+        if (destroyed) return
+        destroyed = true
+        isShowing = false
+        concealInternal(clearAnchors = true)
+    }
+
+    private fun isOperational(): Boolean = !destroyed && isShowing && callbacks.isActive()
+
+    private fun registerProgressListeners() {
+        if (listenersRegistered || destroyed) return
+        listenersRegistered = true
+        ReaderProgressStore.registerChangeListener(context, progressListener)
+        EbookProgressStore.registerChangeListener(context, progressListener)
+    }
+
+    private fun unregisterProgressListeners() {
+        if (!listenersRegistered) return
+        listenersRegistered = false
+        ReaderProgressStore.unregisterChangeListener(context, progressListener)
+        EbookProgressStore.unregisterChangeListener(context, progressListener)
+    }
+
+    private fun ensureCoverQueue(): BoundedKeyedTaskQueue {
+        val current = coverTasks
+        if (current != null) return current
+        return BoundedKeyedTaskQueue(COVER_THREAD_COUNT).also { coverTasks = it }
+    }
+
+    private fun concealInternal(clearAnchors: Boolean) {
+        displayGeneration++
+        pendingRefresh = false
+        cancelRunningSnapshot()
+        unregisterProgressListeners()
+        mainHandler.removeCallbacksAndMessages(null)
+        dismissContextMenu()
+        coverTasks?.close()
+        coverTasks = null
+        loadingCoverKeys.clear()
+        clearDisplayedContent(clearAnchors)
+    }
+
+    private fun cancelRunningSnapshot() {
+        val running = runningSnapshot ?: return
+        runningSnapshot = null
+        running.cancelled.set(true)
+        running.future?.cancel(false)
+    }
+
+    private fun clearDisplayedContent(clearAnchors: Boolean) {
+        heroEntry = null
+        historySectionData = SectionData.Success(emptyList())
+        favoriteSectionData = SectionData.Success(emptyList())
+        pathSectionData = SectionData.Success(emptyList())
+
+        cancelCoverBind(imgHeroCover)
+        layoutHeroContent.visibility = View.GONE
+        layoutHeroContent.contentDescription = null
+        layoutHeroContent.setOnClickListener(null)
+        layoutHeroContent.setOnLongClickListener(null)
+        btnHeroContinue.contentDescription = null
+        btnHeroContinue.setOnClickListener(null)
+        btnHeroContinue.setOnLongClickListener(null)
+        tvHeroTitle.text = ""
+        tvHeroMeta.text = ""
+        tvHeroProgressText.text = ""
+        tvHeroProgressText.visibility = View.GONE
+        hideFileReadingProgressBar(progressHero)
+        layoutHeroEmpty.visibility = View.GONE
+        layoutHeroError.visibility = View.GONE
+
+        recentAdapter.submitEntries(emptyList())
+        favoritesAdapter.submitEntries(emptyList())
+        listRecent.visibility = View.GONE
+        tvRecentEmpty.visibility = View.GONE
+        layoutRecentError.visibility = View.GONE
+        listFavorites.visibility = View.GONE
+        layoutFavoritesEmpty.visibility = View.GONE
+        layoutFavoritesError.visibility = View.GONE
+
+        layoutPathsGrid.visibility = View.GONE
+        clearPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0)
+        clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
+        tvPathsEmpty.visibility = View.GONE
+        layoutPathsError.visibility = View.GONE
+
+        btnRecentAll.isEnabled = false
+        btnFavoritesAll.isEnabled = false
+        btnPathsAll.isEnabled = false
+        cardPermission.visibility = View.GONE
+
+        if (clearAnchors) {
+            savedVerticalScrollY = 0
+            savedRecentAnchor = null
+            savedFavoritesAnchor = null
+        }
+    }
+
+    private fun clearPathSlot(slot: View, tvName: TextView, tvMeta: TextView) {
+        slot.setOnClickListener(null)
+        slot.contentDescription = null
+        tvName.text = ""
+        tvMeta.text = ""
+    }
+
+    private fun dismissContextMenu() {
+        activeContextMenu?.dismiss()
+        activeContextMenu = null
+    }
+
+    private fun startSnapshotLoad(generation: Int) {
+        val snapshot = RunningSnapshot(generation = generation)
+        runningSnapshot = snapshot
+        val cancelFlag = snapshot.cancelled
+        try {
+            snapshot.future = snapshotExecutor.submit {
+                val result = loadSnapshotInBackground(generation, cancelFlag)
+                if (cancelFlag.get()) return@submit
+                mainHandler.post {
+                    onSnapshotLoaded(snapshot, result)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            if (runningSnapshot === snapshot) {
+                runningSnapshot = null
+            }
+        }
+    }
+
+    private fun onSnapshotLoaded(snapshot: RunningSnapshot, result: SnapshotResult) {
+        if (runningSnapshot !== snapshot) return
+        runningSnapshot = null
+        val shouldRefetch = pendingRefresh
+        pendingRefresh = false
+
+        val canApply = !destroyed &&
+            isShowing &&
+            callbacks.isActive() &&
+            !snapshot.cancelled.get() &&
+            result.generation == displayGeneration &&
+            currentEpoch == PrivacySessionManager.sessionEpoch
+        if (canApply) {
+            captureScrollAnchors()
+            hasStoragePermission = result.hasStoragePermission
+            historySectionData = result.historyData
+            favoriteSectionData = result.favoriteData
+            pathSectionData = result.pathData
+            renderAllSections()
+        }
+
+        if (shouldRefetch && !destroyed && isShowing && callbacks.isActive() && runningSnapshot == null) {
+            startSnapshotLoad(displayGeneration)
+        }
+    }
+
+    private fun loadSnapshotInBackground(
+        generation: Int,
+        cancelled: AtomicBoolean
+    ): SnapshotResult {
+        val permitted = Environment.isExternalStorageManager()
+        if (cancelled.get()) {
+            return cancelledSnapshotPlaceholder(generation, permitted)
+        }
+
+        val rawHistory = ReadingHistoryStore.itemsOrNull(appContext) {
+            PrivacyAccessGuard.isOrdinaryBookPath(appContext, it)
+        }
+        val historyData = if (rawHistory == null) {
+            SectionData.Failure
+        } else {
+            val projections = rawHistory.mapNotNull { item ->
+                if (cancelled.get()) return cancelledSnapshotPlaceholder(generation, permitted)
+                buildBookEntry(item.file, item.lastReadAt)?.let { entry ->
+                    HistoryProjection(item, entry)
+                }
+            }
+            SectionData.Success(projections)
+        }
+
+        if (cancelled.get()) return cancelledSnapshotPlaceholder(generation, permitted)
+
+        val rawFavorites = FavoriteComicStore.itemsOrNull(appContext) {
+            PrivacyAccessGuard.isOrdinaryBookPath(appContext, it)
+        }
+        val favoriteData = if (rawFavorites == null) {
+            SectionData.Failure
+        } else {
+            val projections = rawFavorites.mapNotNull { item ->
+                if (cancelled.get()) return cancelledSnapshotPlaceholder(generation, permitted)
+                buildBookEntry(item.file, item.addedAt)?.let { entry ->
+                    FavoriteProjection(item, entry)
+                }
+            }
+            SectionData.Success(projections)
+        }
+
+        if (cancelled.get()) return cancelledSnapshotPlaceholder(generation, permitted)
+
+        val rawPaths = FavoritePathStore.itemsOrNull(appContext) {
+            PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(appContext, it)
+        }
+        val pathData = if (rawPaths == null) {
+            SectionData.Failure
+        } else {
+            val paths = rawPaths.mapNotNull { item ->
+                if (cancelled.get()) return cancelledSnapshotPlaceholder(generation, permitted)
+                captureOrdinaryDirectoryTarget(appContext, item.directory)?.let { target ->
+                    HomePathEntry(item, target)
+                }
+            }
+            SectionData.Success(paths)
+        }
+
+        return SnapshotResult(
+            generation = generation,
+            hasStoragePermission = permitted,
+            historyData = historyData,
+            favoriteData = favoriteData,
+            pathData = pathData
+        )
+    }
+
+    private fun cancelledSnapshotPlaceholder(generation: Int, permitted: Boolean): SnapshotResult =
+        SnapshotResult(
+            generation = generation,
+            hasStoragePermission = permitted,
+            historyData = SectionData.Success(emptyList()),
+            favoriteData = SectionData.Success(emptyList()),
+            pathData = SectionData.Success(emptyList())
+        )
+
+    private fun buildBookEntry(file: File, timestamp: Long): HomeBookEntry? {
+        val target = captureOrdinaryBookTarget(appContext, file) ?: return null
+        val domain = if (NasCachedArchiveStore.isCacheFile(appContext, file)) {
+            PrivacyAccessGuard.OrdinaryBookDomain.NAS_CACHE
+        } else {
+            PrivacyAccessGuard.OrdinaryBookDomain.LOCAL
+        }
+        val versionKey = when (target) {
+            is PrivacyAccessGuard.OrdinaryBookRemovalTarget.MissingNasCache ->
+                "missing:${file.absolutePath}"
+            is PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile ->
+                "${file.absolutePath}:${target.fileVersion.modifiedAt}:${target.fileVersion.fileSize}"
+        }
+        val cachedPages = if (target is PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile) {
+            pageCounts.get(versionKey) ?: 0
+        } else {
+            0
+        }
+        val progress = readBookProgress(
+            file = file,
+            target = target,
+            domain = domain,
+            fallbackMangaTotalPages = cachedPages
+        )
+        return HomeBookEntry(
+            file = file,
+            title = stripTrailingExtension(file),
+            timestamp = timestamp,
+            target = target,
+            domain = domain,
+            versionKey = versionKey,
+            progress = progress
+        )
+    }
+
+    private fun readBookProgress(
+        file: File,
+        target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
+        domain: PrivacyAccessGuard.OrdinaryBookDomain,
+        fallbackMangaTotalPages: Int
+    ): HomeBookProgress {
+        if (target is PrivacyAccessGuard.OrdinaryBookRemovalTarget.MissingNasCache) {
+            return HomeBookProgress.MissingNasCache
+        }
+        if (ReaderFileDetector.isEbook(file)) {
+            val slider = runCatching { EbookProgressStore.savedSliderProgress(appContext, file) }.getOrNull()
+            return if (slider != null && slider > 0) {
+                HomeBookProgress.EbookPercent(
+                    sliderProgress = slider.coerceAtMost(EbookReaderProgressMapper.SLIDER_MAX),
+                    sliderMax = EbookReaderProgressMapper.SLIDER_MAX
+                )
+            } else {
+                HomeBookProgress.Hidden
+            }
+        }
+
+        if (domain == PrivacyAccessGuard.OrdinaryBookDomain.NAS_CACHE) {
+            val hasExactSaved = runCatching {
+                ReaderProgressStore.hasSavedReadingProgress(appContext, file)
+            }.getOrNull() ?: return HomeBookProgress.Hidden
+            if (!hasExactSaved) {
+                val expectedTimestamp = runCatching {
+                    NasCachedArchiveStore.expectedProgressTimestamp(appContext, file)
+                }
+                if (expectedTimestamp.isFailure || expectedTimestamp.getOrNull() != null) {
+                    return HomeBookProgress.Hidden
+                }
+                return HomeBookProgress.Hidden
+            }
+        }
+
+        val total = runCatching { ReaderProgressStore.savedTotalPageCount(appContext, file) }.getOrNull()
+            ?: fallbackMangaTotalPages
+        if (total <= 0) return HomeBookProgress.Hidden
+
+        val read = runCatching {
+            ReaderProgressStore.savedReadingPageCount(appContext, file, total)
+        }.getOrNull() ?: return HomeBookProgress.Hidden
+        if (read <= 0) return HomeBookProgress.Hidden
+
+        return HomeBookProgress.MangaPages(readPages = read.coerceAtMost(total), totalPages = total)
+    }
+
+    private fun stripTrailingExtension(file: File): String {
+        val withoutExt = file.nameWithoutExtension
+        return if (withoutExt.isNotBlank()) withoutExt else file.name
+    }
+
+    private fun renderAllSections() {
+        ensureCoverQueue()
+        cardPermission.visibility = if (hasStoragePermission) View.GONE else View.VISIBLE
+        renderHistorySections()
+        renderFavoritesSection()
+        renderPathsSection()
+        restoreScrollAnchors()
+    }
+
+    private fun renderHistorySections() {
+        when (val state = historySectionData) {
+            SectionData.Failure -> {
+                heroEntry = null
+                cancelCoverBind(imgHeroCover)
+                layoutHeroContent.visibility = View.GONE
+                layoutHeroEmpty.visibility = View.GONE
+                layoutHeroError.visibility = View.VISIBLE
+
+                recentAdapter.submitEntries(emptyList())
+                listRecent.visibility = View.GONE
+                tvRecentEmpty.visibility = View.GONE
+                layoutRecentError.visibility = View.VISIBLE
+                setAllActionEnabled(btnRecentAll, false)
+            }
+
+            is SectionData.Success -> {
+                val entries = state.items.map { it.entry }
+                val first = entries.firstOrNull()
+                if (first == null) {
+                    heroEntry = null
+                    cancelCoverBind(imgHeroCover)
+                    layoutHeroContent.visibility = View.GONE
+                    layoutHeroError.visibility = View.GONE
+                    layoutHeroEmpty.visibility = View.VISIBLE
+                    btnHeroBrowseNas.visibility =
+                        if (callbacks.isNasFeatureEnabled()) View.VISIBLE else View.GONE
+
+                    recentAdapter.submitEntries(emptyList())
+                    listRecent.visibility = View.GONE
+                    layoutRecentError.visibility = View.GONE
+                    tvRecentEmpty.visibility = View.VISIBLE
+                    setAllActionEnabled(btnRecentAll, true)
+                } else {
+                    bindHeroEntry(first)
+                    val remaining = entries.drop(1)
+                    recentAdapter.submitEntries(remaining)
+                    layoutRecentError.visibility = View.GONE
+                    if (remaining.isEmpty()) {
+                        listRecent.visibility = View.GONE
+                        tvRecentEmpty.visibility = View.VISIBLE
+                    } else {
+                        tvRecentEmpty.visibility = View.GONE
+                        listRecent.visibility = View.VISIBLE
+                    }
+                    setAllActionEnabled(btnRecentAll, true)
+                }
+            }
+        }
+    }
+
+    private fun bindHeroEntry(entry: HomeBookEntry) {
+        heroEntry = entry
+        layoutHeroEmpty.visibility = View.GONE
+        layoutHeroError.visibility = View.GONE
+        layoutHeroContent.visibility = View.VISIBLE
+
+        tvHeroTitle.text = entry.title
+        val meta = buildBookMetaText(entry)
+        tvHeroMeta.text = meta
+
+        val generation = displayGeneration
+        val epoch = currentEpoch
+        val onResumeClick = View.OnClickListener {
+            dispatchBookClick(entry, HomeBookAction.HISTORY_RESUME, generation, epoch)
+        }
+        layoutHeroContent.setOnClickListener(onResumeClick)
+        btnHeroContinue.setOnClickListener(onResumeClick)
+
+        val onLongClick = View.OnLongClickListener { anchor ->
+            showBookContextMenu(anchor, HomeBookSection.HERO, entry, generation, epoch)
+            true
+        }
+        layoutHeroContent.setOnLongClickListener(onLongClick)
+        btnHeroContinue.setOnLongClickListener(onLongClick)
+
+        applyHeroProgressAndAccessibility(entry, meta)
+        bindCoverImage(
+            imageView = imgHeroCover,
+            bindingPrefix = "HERO",
+            entry = entry,
+            generation = generation,
+            epoch = epoch,
+            onDecodedPageCount = { resolvedTotal ->
+                if (heroEntry === entry && entry.progress is HomeBookProgress.Hidden && resolvedTotal > 0) {
+                    val refreshedProgress = readBookProgress(
+                        file = entry.file,
+                        target = entry.target,
+                        domain = entry.domain,
+                        fallbackMangaTotalPages = resolvedTotal
+                    )
+                    if (refreshedProgress != HomeBookProgress.Hidden) {
+                        val updatedEntry = entry.copy(progress = refreshedProgress)
+                        heroEntry = updatedEntry
+                        applyHeroProgressAndAccessibility(updatedEntry, meta)
+                    }
+                }
+            }
+        )
+    }
+
+    private fun applyHeroProgressAndAccessibility(entry: HomeBookEntry, meta: String) {
+        val progressLabel = bindProgressViews(entry.progress, progressHero, tvHeroProgressText)
+        val a11yDetails = if (progressLabel != null) "$meta, $progressLabel" else meta
+        layoutHeroContent.contentDescription =
+            context.getString(R.string.home_a11y_book_summary, entry.title, a11yDetails)
+        btnHeroContinue.contentDescription =
+            context.getString(R.string.home_a11y_continue_reading_book, entry.title)
+    }
+
+    private fun renderFavoritesSection() {
+        when (val state = favoriteSectionData) {
+            SectionData.Failure -> {
+                favoritesAdapter.submitEntries(emptyList())
+                listFavorites.visibility = View.GONE
+                layoutFavoritesEmpty.visibility = View.GONE
+                layoutFavoritesError.visibility = View.VISIBLE
+                setAllActionEnabled(btnFavoritesAll, false)
+            }
+
+            is SectionData.Success -> {
+                val entries = state.items.map { it.entry }
+                favoritesAdapter.submitEntries(entries)
+                layoutFavoritesError.visibility = View.GONE
+                if (entries.isEmpty()) {
+                    listFavorites.visibility = View.GONE
+                    layoutFavoritesEmpty.visibility = View.VISIBLE
+                } else {
+                    layoutFavoritesEmpty.visibility = View.GONE
+                    listFavorites.visibility = View.VISIBLE
+                }
+                setAllActionEnabled(btnFavoritesAll, true)
+            }
+        }
+    }
+
+    private fun renderPathsSection() {
+        when (val state = pathSectionData) {
+            SectionData.Failure -> {
+                layoutPathsGrid.visibility = View.GONE
+                clearPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0)
+                clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
+                tvPathsEmpty.visibility = View.GONE
+                layoutPathsError.visibility = View.VISIBLE
+                setAllActionEnabled(btnPathsAll, false)
+            }
+
+            is SectionData.Success -> {
+                layoutPathsError.visibility = View.GONE
+                val entries = state.items
+                setAllActionEnabled(btnPathsAll, true)
+                if (entries.isEmpty()) {
+                    layoutPathsGrid.visibility = View.GONE
+                    clearPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0)
+                    clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
+                    tvPathsEmpty.visibility = View.VISIBLE
+                    return
+                }
+
+                tvPathsEmpty.visibility = View.GONE
+                layoutPathsGrid.visibility = View.VISIBLE
+                val duplicateNames = entries
+                    .groupingBy { it.item.directory.name }
+                    .eachCount()
+                    .filterValues { it > 1 }
+                    .keys
+                val topTwo = entries.take(2)
+                bindPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0, topTwo[0], duplicateNames)
+                if (topTwo.size > 1) {
+                    layoutPathSlot1.visibility = View.VISIBLE
+                    layoutPathSlot1.isClickable = true
+                    layoutPathSlot1.isFocusable = true
+                    bindPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1, topTwo[1], duplicateNames)
+                } else {
+                    clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
+                    layoutPathSlot1.isClickable = false
+                    layoutPathSlot1.isFocusable = false
+                    layoutPathSlot1.visibility = View.INVISIBLE
+                }
+            }
+        }
+    }
+
+    private fun bindPathSlot(
+        slot: View,
+        tvName: TextView,
+        tvMeta: TextView,
+        entry: HomePathEntry,
+        duplicateNames: Set<String>
+    ) {
+        val dirName = entry.item.directory.name
+        val displayName = dirName.ifBlank { entry.item.directory.absolutePath }
+        val localLabel = context.getString(R.string.home_source_local)
+        val parentName = entry.item.directory.parentFile?.name?.takeIf { it.isNotBlank() }
+        val metaText = if (dirName in duplicateNames && parentName != null) {
+            context.getString(R.string.home_hero_meta_two, localLabel, parentName)
+        } else {
+            localLabel
+        }
+        tvName.text = displayName
+        tvMeta.text = metaText
+        slot.contentDescription = context.getString(R.string.home_a11y_folder_summary, displayName, metaText)
+
+        val generation = displayGeneration
+        val epoch = currentEpoch
+        slot.setOnClickListener {
+            if (!isOperational() || generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch) {
+                return@setOnClickListener
+            }
+            if (PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(context, entry.target)) {
+                callbacks.onOpenFavoritePath(entry)
+            } else {
+                Toast.makeText(context, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
+                requestRefresh()
+            }
+        }
+    }
+
+    private fun setAllActionEnabled(view: View, enabled: Boolean) {
+        view.isEnabled = enabled
+        view.alpha = if (enabled) 1f else DISABLED_ACTION_ALPHA
+    }
+
+    private fun buildBookMetaText(entry: HomeBookEntry): String {
+        if (entry.progress is HomeBookProgress.MissingNasCache) {
+            return formatOrdinaryMissingNasSubtitle(context, entry.timestamp)
+        }
+        val sourceLabel = when (entry.domain) {
+            PrivacyAccessGuard.OrdinaryBookDomain.NAS_CACHE -> context.getString(R.string.source_nas)
+            PrivacyAccessGuard.OrdinaryBookDomain.LOCAL -> context.getString(R.string.home_source_local)
+        }
+        return if (entry.timestamp > 0L) {
+            context.getString(
+                R.string.home_hero_meta_two,
+                sourceLabel,
+                formatOrdinaryPanelDate(context, entry.timestamp)
+            )
+        } else {
+            sourceLabel
+        }
+    }
+
+    private fun buildShelfMetaText(entry: HomeBookEntry): String {
+        if (entry.progress is HomeBookProgress.MissingNasCache) {
+            return formatOrdinaryMissingNasSubtitle(context, entry.timestamp)
+        }
+        val sourceLabel = when (entry.domain) {
+            PrivacyAccessGuard.OrdinaryBookDomain.NAS_CACHE -> context.getString(R.string.source_nas)
+            PrivacyAccessGuard.OrdinaryBookDomain.LOCAL -> context.getString(R.string.home_source_local)
+        }
+        return when (val progress = entry.progress) {
+            is HomeBookProgress.MangaPages ->
+                context.getString(R.string.home_progress_pages, progress.readPages, progress.totalPages)
+            is HomeBookProgress.EbookPercent -> {
+                val percent = (progress.sliderProgress * 100f / progress.sliderMax).roundToInt()
+                context.getString(R.string.home_progress_percent, percent)
+            }
+            HomeBookProgress.Hidden, HomeBookProgress.MissingNasCache -> sourceLabel
+        }
+    }
+
+    private fun bindProgressViews(
+        progress: HomeBookProgress,
+        progressBar: ProgressBar,
+        progressTextView: TextView?
+    ): String? {
+        progressBar.visibility = View.GONE
+        progressBar.max = 1
+        progressBar.progress = 0
+        progressBar.contentDescription = null
+        progressTextView?.visibility = View.GONE
+        progressTextView?.text = ""
+
+        return when (progress) {
+            HomeBookProgress.Hidden, HomeBookProgress.MissingNasCache -> null
+            is HomeBookProgress.MangaPages -> {
+                val label = context.getString(
+                    R.string.home_progress_pages,
+                    progress.readPages,
+                    progress.totalPages
+                )
+                progressBar.max = progress.totalPages
+                progressBar.progress = progress.readPages
+                progressBar.contentDescription = label
+                progressBar.visibility = View.VISIBLE
+                progressTextView?.text = label
+                progressTextView?.visibility = View.VISIBLE
+                label
+            }
+
+            is HomeBookProgress.EbookPercent -> {
+                val percent = (progress.sliderProgress * 100f / progress.sliderMax).roundToInt()
+                val label = context.getString(R.string.home_progress_percent, percent)
+                progressBar.max = progress.sliderMax
+                progressBar.progress = progress.sliderProgress
+                progressBar.contentDescription = label
+                progressBar.visibility = View.VISIBLE
+                progressTextView?.text = label
+                progressTextView?.visibility = View.VISIBLE
+                label
+            }
+        }
+    }
+
+    private fun isEntryActionValid(entry: HomeBookEntry, generation: Int, epoch: Long): Boolean {
+        if (!isOperational()) return false
+        if (generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch) return false
+        return PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, entry.target)
+    }
+
+    private fun dispatchBookClick(
+        entry: HomeBookEntry,
+        action: HomeBookAction,
+        generation: Int,
+        epoch: Long
+    ) {
+        if (!isOperational()) return
+        if (isEntryActionValid(entry, generation, epoch)) {
+            callbacks.onOpenBook(entry, action)
+        } else if (generation == displayGeneration && epoch == PrivacySessionManager.sessionEpoch) {
+            Toast.makeText(context, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
+            requestRefresh()
+        }
+    }
+
+    private fun showBookContextMenu(
+        anchor: View,
+        section: HomeBookSection,
+        entry: HomeBookEntry,
+        generation: Int,
+        epoch: Long
+    ) {
+        if (!isEntryActionValid(entry, generation, epoch)) {
+            if (isOperational() && generation == displayGeneration && epoch == PrivacySessionManager.sessionEpoch) {
+                Toast.makeText(context, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
+                requestRefresh()
+            }
+            return
+        }
+        dismissContextMenu()
+        val removeLabel = when (section) {
+            HomeBookSection.HERO, HomeBookSection.RECENT -> context.getString(R.string.home_menu_remove_history)
+            HomeBookSection.FAVORITES -> context.getString(R.string.home_menu_remove_favorite)
+        }
+        activeContextMenu = RoundedPopupMenu.show(
+            context = context,
+            anchor = anchor,
+            widthDp = CONTEXT_MENU_WIDTH_DP,
+            items = listOf(
+                RoundedPopupMenu.Item(context.getString(R.string.reader_preview)) {
+                    activeContextMenu = null
+                    dispatchBookClick(entry, HomeBookAction.PREVIEW, generation, epoch)
+                },
+                RoundedPopupMenu.Item(context.getString(R.string.jump_to_path)) {
+                    activeContextMenu = null
+                    dispatchBookClick(entry, HomeBookAction.LOCATE, generation, epoch)
+                },
+                RoundedPopupMenu.Item(removeLabel) {
+                    activeContextMenu = null
+                    removeEntryFromSection(section, entry, generation, epoch)
+                }
+            )
+        )
+    }
+
+    private fun removeEntryFromSection(
+        section: HomeBookSection,
+        entry: HomeBookEntry,
+        generation: Int,
+        epoch: Long
+    ) {
+        if (!isOperational()) return
+        if (generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch) return
+        if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, entry.target)) {
+            Toast.makeText(context, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
+            requestRefresh()
+            return
+        }
+
+        val targetPath = entry.file.absolutePath
+        when (section) {
+            HomeBookSection.HERO, HomeBookSection.RECENT -> {
+                if (!ReadingHistoryStore.removeOrdinaryItem(context, entry.target, entry.timestamp)) {
+                    Toast.makeText(context, R.string.home_remove_failed, Toast.LENGTH_SHORT).show()
+                    requestRefresh()
+                    return
+                }
+                val remaining = ReadingHistoryStore.itemsOrNull(context) { it.absolutePath == targetPath }
+                if (remaining == null) {
+                    Toast.makeText(context, R.string.reading_history_read_failed, Toast.LENGTH_SHORT).show()
+                    historySectionData = SectionData.Failure
+                    renderHistorySections()
+                    requestRefresh()
+                    return
+                }
+                val stillPresent = remaining.any {
+                    it.file.absolutePath == targetPath && it.lastReadAt == entry.timestamp
+                }
+                if (stillPresent) {
+                    Toast.makeText(context, R.string.home_remove_failed, Toast.LENGTH_SHORT).show()
+                    requestRefresh()
+                    return
+                }
+            }
+
+            HomeBookSection.FAVORITES -> {
+                if (!FavoriteComicStore.removeOrdinaryItem(context, entry.target, entry.timestamp)) {
+                    Toast.makeText(context, R.string.home_remove_failed, Toast.LENGTH_SHORT).show()
+                    requestRefresh()
+                    return
+                }
+                val remaining = FavoriteComicStore.itemsOrNull(context) { it.absolutePath == targetPath }
+                if (remaining == null) {
+                    Toast.makeText(context, R.string.favorite_comics_read_failed, Toast.LENGTH_SHORT).show()
+                    favoriteSectionData = SectionData.Failure
+                    renderFavoritesSection()
+                    requestRefresh()
+                    return
+                }
+                val stillPresent = remaining.any {
+                    it.file.absolutePath == targetPath && it.addedAt == entry.timestamp
+                }
+                if (stillPresent) {
+                    Toast.makeText(context, R.string.home_remove_failed, Toast.LENGTH_SHORT).show()
+                    requestRefresh()
+                    return
+                }
+            }
+        }
+
+        callbacks.onOrdinaryDataChanged()
+        requestRefresh()
+    }
+
+    private fun cancelCoverBind(imageView: ImageView) {
+        val previousKey = imageView.tag as? String
+        if (previousKey != null) {
+            imageView.tag = null
+            coverTasks?.cancelQueued(previousKey)
+            loadingCoverKeys.remove(previousKey)
+        }
+        setCoverPlaceholder(imageView)
+    }
+
+    private fun setCoverPlaceholder(imageView: ImageView) {
+        imageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        imageView.imageTintList = AppCompatResources.getColorStateList(context, R.color.comiclab_icon)
+        imageView.setImageResource(R.drawable.png_press_package_icon)
+    }
+
+    private fun bindCoverImage(
+        imageView: ImageView,
+        bindingPrefix: String,
+        entry: HomeBookEntry,
+        generation: Int,
+        epoch: Long,
+        onDecodedPageCount: (Int) -> Unit
+    ) {
+        cancelCoverBind(imageView)
+        if (entry.target is PrivacyAccessGuard.OrdinaryBookRemovalTarget.MissingNasCache) {
+            setCoverPlaceholder(imageView)
+            return
+        }
+        if (ReaderFileDetector.isEbook(entry.file)) {
+            bindOrdinaryEbookIcon(context, imageView, entry.file)
+            return
+        }
+
+        val versionKey = entry.versionKey
+        val bindingKey = "$bindingPrefix|$versionKey"
+        imageView.tag = bindingKey
+
+        val cachedCover = coverCache.get(versionKey)
+        val cachedPages = pageCounts.get(versionKey)
+        if (cachedCover != null) {
+            if (!isEntryActionValid(entry, generation, epoch)) {
+                imageView.tag = null
+                setCoverPlaceholder(imageView)
+                return
+            }
+            imageView.imageTintList = null
+            imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+            imageView.setImageBitmap(cachedCover)
+            if (cachedPages != null) {
+                onDecodedPageCount(cachedPages)
+                return
+            }
+        } else if (versionKey in failedCovers && cachedPages != null) {
+            onDecodedPageCount(cachedPages)
+            return
+        }
+
+        if (!loadingCoverKeys.add(bindingKey)) return
+
+        val queue = ensureCoverQueue()
+        queue.executeCancellable(
+            key = bindingKey,
+            onRejected = { loadingCoverKeys.remove(bindingKey) }
+        ) { isActive ->
+            var cover = coverCache.get(versionKey)
+            var totalPages = pageCounts.get(versionKey)
+            val needsScan = totalPages == null || (cover == null && versionKey !in failedCovers)
+            if (needsScan) {
+                val entries = runCatching { ComicArchive.imageEntries(entry.file) }.getOrDefault(emptyList())
+                if (!isActive()) {
+                    loadingCoverKeys.remove(bindingKey)
+                    return@executeCancellable
+                }
+                totalPages = entries.size
+                pageCounts.put(versionKey, totalPages)
+                val firstEntry = entries.firstOrNull()
+                cover = firstEntry?.let { entryName ->
+                    runCatching {
+                        ComicArchive.decodeImage(entry.file, entryName, HOME_COVER_MAX_SIZE, appContext.cacheDir)
+                    }.getOrNull()
+                }
+                if (cover != null) {
+                    coverCache.put(versionKey, cover)
+                } else {
+                    failedCovers.add(versionKey)
+                }
+            }
+
+            loadingCoverKeys.remove(bindingKey)
+            if (destroyed || !isShowing || !isActive()) {
+                return@executeCancellable
+            }
+
+            val resolvedCover = cover
+            val resolvedCount = totalPages ?: 0
+            mainHandler.post {
+                if (destroyed || !isShowing || !callbacks.isActive()) return@post
+                if (generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch) return@post
+                if (imageView.tag != bindingKey) return@post
+                if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, entry.target)) {
+                    imageView.tag = null
+                    setCoverPlaceholder(imageView)
+                    requestRefresh()
+                    return@post
+                }
+                if (resolvedCover != null) {
+                    imageView.imageTintList = null
+                    imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+                    imageView.setImageBitmap(resolvedCover)
+                } else {
+                    setCoverPlaceholder(imageView)
+                }
+                onDecodedPageCount(resolvedCount)
+            }
+        }
+    }
+
+    private fun captureScrollAnchors() {
+        savedVerticalScrollY = scrollRoot.scrollY
+        if (recentAdapter.itemCount > 0 && listRecent.visibility == View.VISIBLE) {
+            captureHorizontalAnchor(recentLayoutManager)?.let { savedRecentAnchor = it }
+        }
+        if (favoritesAdapter.itemCount > 0 && listFavorites.visibility == View.VISIBLE) {
+            captureHorizontalAnchor(favoritesLayoutManager)?.let { savedFavoritesAnchor = it }
+        }
+    }
+
+    private fun captureHorizontalAnchor(layoutManager: LinearLayoutManager): HorizontalScrollAnchor? {
+        val pos = layoutManager.findFirstVisibleItemPosition()
+        if (pos == RecyclerView.NO_POSITION) return null
+        val firstView = layoutManager.findViewByPosition(pos)
+        val offset = firstView?.left ?: 0
+        return HorizontalScrollAnchor(pos, offset)
+    }
+
+    private fun restoreScrollAnchors() {
+        val targetY = savedVerticalScrollY.coerceAtLeast(0)
+        scrollRoot.scrollTo(0, targetY)
+        scrollRoot.post {
+            if (!destroyed && isShowing) {
+                scrollRoot.scrollTo(0, targetY)
+            }
+        }
+        restoreHorizontalAnchor(recentLayoutManager, savedRecentAnchor, recentAdapter.itemCount)
+        restoreHorizontalAnchor(favoritesLayoutManager, savedFavoritesAnchor, favoritesAdapter.itemCount)
+    }
+
+    private fun restoreHorizontalAnchor(
+        layoutManager: LinearLayoutManager,
+        anchor: HorizontalScrollAnchor?,
+        itemCount: Int
+    ) {
+        if (anchor == null || itemCount <= 0) return
+        val safePos = anchor.position.coerceIn(0, itemCount - 1)
+        val safeOffset = if (anchor.position < itemCount) anchor.offset else 0
+        layoutManager.scrollToPositionWithOffset(safePos, safeOffset)
+    }
+
+    private inner class HomeBookShelfAdapter(
+        private val section: HomeBookSection
+    ) : RecyclerView.Adapter<HomeBookShelfAdapter.BookViewHolder>() {
+
+        private val entries = mutableListOf<HomeBookEntry>()
+        private val nextBindingId = AtomicInteger(0)
+        private var boundGeneration = displayGeneration
+        private var boundEpoch = currentEpoch
+
+        fun submitEntries(newEntries: List<HomeBookEntry>) {
+            entries.clear()
+            entries.addAll(newEntries)
+            boundGeneration = displayGeneration
+            boundEpoch = currentEpoch
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): BookViewHolder {
+            val view = LayoutInflater.from(parent.context).inflate(R.layout.item_home_book, parent, false)
+            return BookViewHolder(view, nextBindingId.incrementAndGet())
+        }
+
+        override fun getItemCount(): Int = entries.size
+
+        override fun onViewRecycled(holder: BookViewHolder) {
+            cancelCoverBind(holder.imgCover)
+            holder.progress.tag = null
+            holder.progress.visibility = View.GONE
+            holder.progress.max = 1
+            holder.progress.progress = 0
+            holder.progress.contentDescription = null
+            holder.itemView.setOnClickListener(null)
+            holder.itemView.setOnLongClickListener(null)
+            holder.itemView.contentDescription = null
+            super.onViewRecycled(holder)
+        }
+
+        override fun onBindViewHolder(holder: BookViewHolder, position: Int) {
+            val entry = entries[position]
+            val bindGen = boundGeneration
+            val bindEpoch = boundEpoch
+            holder.tvTitle.text = entry.title
+            val metaText = buildShelfMetaText(entry)
+            holder.tvMeta.text = metaText
+            applyItemProgressAndA11y(holder, entry, metaText)
+
+            val clickAction = when (section) {
+                HomeBookSection.HERO, HomeBookSection.RECENT -> HomeBookAction.HISTORY_RESUME
+                HomeBookSection.FAVORITES -> HomeBookAction.FAVORITE_OPEN
+            }
+            holder.itemView.setOnClickListener {
+                val idx = holder.bindingAdapterPosition
+                val current = entries.getOrNull(idx) ?: return@setOnClickListener
+                dispatchBookClick(current, clickAction, bindGen, bindEpoch)
+            }
+            holder.itemView.setOnLongClickListener { anchor ->
+                val idx = holder.bindingAdapterPosition
+                val current = entries.getOrNull(idx) ?: return@setOnLongClickListener true
+                showBookContextMenu(anchor, section, current, bindGen, bindEpoch)
+                true
+            }
+
+            bindCoverImage(
+                imageView = holder.imgCover,
+                bindingPrefix = "${section.name}#${holder.bindingId}",
+                entry = entry,
+                generation = bindGen,
+                epoch = bindEpoch,
+                onDecodedPageCount = { resolvedTotal ->
+                    val idx = holder.bindingAdapterPosition
+                    if (idx in entries.indices &&
+                        entries[idx].versionKey == entry.versionKey &&
+                        entries[idx].progress is HomeBookProgress.Hidden &&
+                        resolvedTotal > 0
+                    ) {
+                        val refreshed = readBookProgress(
+                            file = entry.file,
+                            target = entry.target,
+                            domain = entry.domain,
+                            fallbackMangaTotalPages = resolvedTotal
+                        )
+                        if (refreshed != HomeBookProgress.Hidden) {
+                            val updated = entries[idx].copy(progress = refreshed)
+                            entries[idx] = updated
+                            val updatedMeta = buildShelfMetaText(updated)
+                            holder.tvMeta.text = updatedMeta
+                            applyItemProgressAndA11y(holder, updated, updatedMeta)
+                        }
+                    }
+                }
+            )
+        }
+
+        private fun applyItemProgressAndA11y(
+            holder: BookViewHolder,
+            entry: HomeBookEntry,
+            metaText: String
+        ) {
+            val progressLabel = bindProgressViews(entry.progress, holder.progress, null)
+            val details = if (progressLabel != null && !metaText.contains(progressLabel)) {
+                "$metaText, $progressLabel"
+            } else {
+                metaText
+            }
+            holder.itemView.contentDescription =
+                context.getString(R.string.home_a11y_book_summary, entry.title, details)
+        }
+
+        inner class BookViewHolder(itemView: View, val bindingId: Int) : RecyclerView.ViewHolder(itemView) {
+            val imgCover: ImageView = itemView.findViewById(R.id.imgHomeBookCover)
+            val progress: ProgressBar = itemView.findViewById(R.id.progressHomeBook)
+            val tvTitle: TextView = itemView.findViewById(R.id.tvHomeBookTitle)
+            val tvMeta: TextView = itemView.findViewById(R.id.tvHomeBookMeta)
+        }
+    }
+
+    companion object {
+        private const val COVER_CACHE_SIZE = 40
+        private const val HOME_COVER_MAX_SIZE = 256
+        private const val COVER_THREAD_COUNT = 2
+        private const val CONTEXT_MENU_WIDTH_DP = 148
+        private const val DISABLED_ACTION_ALPHA = 0.4f
+    }
+}

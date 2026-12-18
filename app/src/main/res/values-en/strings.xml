@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ComicLab</string>
+    <string name="source_home">Home</string>
     <string name="source_nas">NAS</string>
     <string name="source_local">Local</string>
     <string name="nas_not_connected_path">NAS / Not connected</string>
@@ -639,4 +640,33 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="privacy_independent_mark_removed">Independent mark removed. The enclosing private folder still protects this folder.</string>
     <string name="privacy_directory_write_failed">Could not update the privacy mark. Try again.</string>
     <string name="privacy_exit_space">Exit Privacy Space</string>
+    <string name="home_section_last_read">Last read</string>
+    <string name="home_section_recent_reads">Recent reads</string>
+    <string name="home_section_favorite_books">My favorites</string>
+    <string name="home_section_favorite_paths">Favorite folders</string>
+    <string name="home_action_all">All</string>
+    <string name="home_source_local">Local</string>
+    <string name="home_action_browse_local">Browse local</string>
+    <string name="home_action_browse_nas">Browse NAS</string>
+    <string name="home_action_grant_storage">Grant storage access</string>
+    <string name="home_permission_banner_message">All files access is not granted. Local items are hidden; available NAS cache remains accessible</string>
+    <string name="home_hero_empty_title">No reading history yet</string>
+    <string name="home_hero_empty_message">Choose a comic or ebook from local storage or NAS to start reading</string>
+    <string name="home_recent_empty_message">No other recent reads</string>
+    <string name="home_favorites_empty_message">No favorite books yet. Favorite items from folders or previews</string>
+    <string name="home_paths_empty_message">No favorite local folders yet</string>
+    <string name="home_progress_pages">Read %1$d / %2$d pages</string>
+    <string name="home_progress_percent">Read %1$d%%</string>
+    <string name="home_hero_meta_two">%1$s · %2$s</string>
+    <string name="home_menu_remove_history">Remove from history</string>
+    <string name="home_menu_remove_favorite">Remove from favorites</string>
+    <string name="home_remove_failed">Action failed. Existing data was preserved</string>
+    <string name="home_item_removed_retry">Item changed. Please select again</string>
+    <string name="home_a11y_all_recent">View all recent reads</string>
+    <string name="home_a11y_all_favorites">View all favorite books</string>
+    <string name="home_a11y_all_paths">View all favorite folders</string>
+    <string name="home_a11y_continue_reading_book">Continue reading: %1$s</string>
+    <string name="home_a11y_book_summary">%1$s, %2$s</string>
+    <string name="home_a11y_folder_summary">%1$s, %2$s</string>
+    <string name="home_a11y_local_folder">Local folder</string>
 </resources>

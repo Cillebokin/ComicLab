@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">ComicLab</string>
+    <string name="source_home">首页</string>
     <string name="source_nas">NAS</string>
     <string name="source_local">本机</string>
     <string name="nas_not_connected_path">NAS / 未连接</string>
@@ -637,4 +638,33 @@
     <string name="privacy_independent_mark_removed">已取消独立标记，外层隐私目录仍会保护此文件夹。</string>
     <string name="privacy_directory_write_failed">无法更新隐私标记，请重试。</string>
     <string name="privacy_exit_space">退出隐私空间</string>
+    <string name="home_section_last_read">上次阅读</string>
+    <string name="home_section_recent_reads">最近阅读</string>
+    <string name="home_section_favorite_books">我的收藏</string>
+    <string name="home_section_favorite_paths">收藏路径</string>
+    <string name="home_action_all">全部</string>
+    <string name="home_source_local">本地</string>
+    <string name="home_action_browse_local">前往本地</string>
+    <string name="home_action_browse_nas">前往 NAS</string>
+    <string name="home_action_grant_storage">授予存储权限</string>
+    <string name="home_permission_banner_message">未授予所有文件访问权限，暂不显示本地记录；已有 NAS 缓存仍可访问</string>
+    <string name="home_hero_empty_title">还没有阅读记录</string>
+    <string name="home_hero_empty_message">从本地或 NAS 选择一本漫画或电子书开始阅读</string>
+    <string name="home_recent_empty_message">暂无更多最近阅读</string>
+    <string name="home_favorites_empty_message">还没有收藏的书籍，可在目录或预览中收藏</string>
+    <string name="home_paths_empty_message">还没有收藏的本地目录</string>
+    <string name="home_progress_pages">已读 %1$d / %2$d 页</string>
+    <string name="home_progress_percent">已读 %1$d%%</string>
+    <string name="home_hero_meta_two">%1$s · %2$s</string>
+    <string name="home_menu_remove_history">移出历史</string>
+    <string name="home_menu_remove_favorite">取消收藏</string>
+    <string name="home_remove_failed">操作失败，已保留原数据</string>
+    <string name="home_item_removed_retry">内容已变化，请重新选择</string>
+    <string name="home_a11y_all_recent">查看全部最近阅读</string>
+    <string name="home_a11y_all_favorites">查看全部收藏书籍</string>
+    <string name="home_a11y_all_paths">查看全部收藏路径</string>
+    <string name="home_a11y_continue_reading_book">继续阅读：%1$s</string>
+    <string name="home_a11y_book_summary">%1$s，%2$s</string>
+    <string name="home_a11y_folder_summary">%1$s，%2$s</string>
+    <string name="home_a11y_local_folder">本地目录</string>
 </resources>

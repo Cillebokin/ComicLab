@@ -1,0 +1,877 @@
+package com.example.comiclab
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.drawable.BitmapDrawable
+import android.os.Looper
+import android.util.Base64
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.Button
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.core.widget.NestedScrollView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.example.comiclab.core.nas.NasCachedArchiveStore
+import com.example.comiclab.core.nas.NasDirectoryEntry
+import com.example.comiclab.core.nas.NasShareArchiveDownloader
+import com.example.comiclab.core.nas.NasShareProfile
+import com.example.comiclab.core.store.EbookProgressStore
+import com.example.comiclab.core.store.FavoriteComicStore
+import com.example.comiclab.core.store.FavoritePathStore
+import com.example.comiclab.core.store.PrivacyStore
+import com.example.comiclab.core.store.ReaderProgressStore
+import com.example.comiclab.core.store.ReadingHistoryStore
+import com.example.comiclab.ebook.EbookProgress
+import com.example.comiclab.ui.browser.HomeBookAction
+import com.example.comiclab.ui.browser.HomeBookEntry
+import com.example.comiclab.ui.browser.HomeBookProgress
+import com.example.comiclab.ui.browser.HomeContent
+import com.example.comiclab.ui.browser.HomePathEntry
+import com.example.comiclab.ui.privacy.PrivacyAccessGuard
+import com.example.comiclab.ui.privacy.PrivacySessionManager
+import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowEnvironment
+import org.robolectric.shadows.ShadowToast
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], shadows = [ShadowManageExternalStorage::class])
+class HomeContentRobolectricTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    private lateinit var storageRoot: File
+    private val context: Context = RuntimeEnvironment.getApplication()
+    private val createdExecutors = mutableListOf<ExecutorService>()
+
+    @Before
+    fun setUp() {
+        storageRoot = temporaryFolder.newFolder("home_storage_${System.nanoTime()}")
+        ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
+        ShadowManageExternalStorage.allowed = true
+        clearAllPrefsAndCaches()
+    }
+
+    @After
+    fun tearDown() {
+        createdExecutors.forEach { it.shutdownNow() }
+        createdExecutors.clear()
+        clearAllPrefsAndCaches()
+        ShadowManageExternalStorage.allowed = true
+    }
+
+    @Test
+    fun snapshotQueueCancelsQueuedAndRunningTasksCooperativelyWithoutAffectingAdjacentWorkAndCoalesces() {
+        val backing = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val spyExecutor = RecordingExecutorService(backing)
+        val book1 = validComicFile(storageRoot, "alpha.cbz", pages = 3)
+        ReadingHistoryStore.record(context, book1)
+
+        withHomeHost(spyExecutor) { host ->
+            val firstStarted = CountDownLatch(1)
+            val releaseFirst = CountDownLatch(1)
+            val workerInterrupted = AtomicBoolean(false)
+            val gateTaskFuture = backing.submit {
+                firstStarted.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS))
+
+            // Start 3 coalesced snapshot refreshes while worker thread is held; should queue only 1 snapshot.
+            val beforeSubmits = spyExecutor.submitCount.get()
+            host.home.onShow()
+            host.home.requestRefresh()
+            host.home.requestRefresh()
+            assertEquals(beforeSubmits + 1, spyExecutor.submitCount.get())
+
+            // Enqueue an adjacent shared task AFTER snapshot submission, then hide -> cancels only home snapshot with cancel(false).
+            val adjacentRan = CountDownLatch(1)
+            val adjacentFuture = backing.submit {
+                workerInterrupted.set(Thread.currentThread().isInterrupted)
+                adjacentRan.countDown()
+            }
+
+            host.home.onHide()
+            assertEquals(listOf(false), spyExecutor.cancelFlags)
+            assertFalse(spyExecutor.shutdownCalled.get())
+
+            releaseFirst.countDown()
+            gateTaskFuture.get(5, TimeUnit.SECONDS)
+            assertTrue(adjacentRan.await(5, TimeUnit.SECONDS))
+            adjacentFuture.get(5, TimeUnit.SECONDS)
+            assertFalse(workerInterrupted.get())
+            shadowOf(Looper.getMainLooper()).idle()
+            // Cancelled snapshot must not populate UI while hidden.
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).visibility)
+
+            // Now test interrupting an in-flight snapshot using a second latch + coalescing while running.
+            val inFlightEntered = CountDownLatch(1)
+            val releaseInFlight = CountDownLatch(1)
+            val runningGateExecutor = object : ExecutorService by spyExecutor {
+                override fun submit(task: Runnable): Future<*> {
+                    return spyExecutor.submit(Runnable {
+                        inFlightEntered.countDown()
+                        releaseInFlight.await(5, TimeUnit.SECONDS)
+                        task.run()
+                    })
+                }
+            }
+            val callbacks = RecordingCallbacks()
+            val root2 = host.activity.layoutInflater.inflate(R.layout.view_home_content, null)
+            val home2 = HomeContent(host.activity, root2, runningGateExecutor, callbacks)
+            try {
+                home2.onShow()
+                assertTrue(inFlightEntered.await(5, TimeUnit.SECONDS))
+                // While snapshot 1 is actively running, multiple refreshes coalesce into 1 pending flag without submitting another task yet.
+                val countDuringRun = spyExecutor.submitCount.get()
+                home2.requestRefresh()
+                home2.requestRefresh()
+                assertEquals(countDuringRun, spyExecutor.submitCount.get())
+
+                spyExecutor.cancelFlags.clear()
+                home2.onStop()
+                assertEquals(listOf(false), spyExecutor.cancelFlags)
+
+                releaseInFlight.countDown()
+                flushExecutorAndMain(backing)
+                assertEquals(View.GONE, root2.findViewById<View>(R.id.layoutHomeHeroContent).visibility)
+
+                // Re-entering works and destroy() is idempotent without shutting down shared executor.
+                home2.onShow()
+                flushExecutorAndMain(backing)
+                assertEquals(View.VISIBLE, root2.findViewById<View>(R.id.layoutHomeHeroContent).visibility)
+                home2.destroy()
+                home2.destroy()
+                assertFalse(backing.isShutdown)
+                assertFalse(spyExecutor.shutdownCalled.get())
+            } finally {
+                home2.destroy()
+            }
+        }
+    }
+
+    @Test
+    fun projectionHandlesEmptySingleMaxCapacityMixedSourcesUnlockedPrivacyAndPermissionRevoked() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val callbacks = RecordingCallbacks(nasEnabled = true)
+
+        // 1. Empty state with NAS enabled -> both Local & NAS actions visible; disabled -> NAS gone.
+        withHomeHost(executor, callbacks) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroEmpty).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseLocal).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseNas).visibility)
+            host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseLocal).performClick()
+            host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseNas).performClick()
+            assertEquals(1, callbacks.browseLocalCount)
+            assertEquals(1, callbacks.browseNasCount)
+
+            callbacks.nasEnabled = false
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseNas).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.tvHomeRecentEmpty).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesEmpty).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.tvHomePathsEmpty).visibility)
+        }
+
+        // 2. Single history item -> Hero populated, Recent shows empty, All still enabled & passes [item0].
+        val ordinaryDir = File(storageRoot, "shelfA").apply { check(mkdir()) }
+        val onlyBook = validComicFile(ordinaryDir, "Single.Volume.01.cbz", pages = 3)
+        ReadingHistoryStore.record(context, onlyBook)
+        val callbacksSingle = RecordingCallbacks(nasEnabled = true)
+        withHomeHost(executor, callbacksSingle) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            assertEquals("Single.Volume.01", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.listHomeRecent).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.tvHomeRecentEmpty).visibility)
+            val btnRecentAll = host.rootView.findViewById<View>(R.id.btnHomeRecentAll)
+            assertTrue(btnRecentAll.isEnabled)
+            btnRecentAll.performClick()
+            assertEquals(listOf(onlyBook), callbacksSingle.allHistoryCalls.single().map { it.file })
+        }
+
+        // 3. Max ordinary capacities (30 history, 100 fav comics, 20 fav paths with duplicate names) + NAS cache + permission revoked.
+        clearAllPrefsAndCaches()
+        val share = NasShareProfile("s1", "NAS", "127.0.0.1", "comics", "u", false)
+        val nasEntry = NasDirectoryEntry("nas_missing.cbz", "dir/nas_missing.cbz", false, 50L, 1_700_000_000_000L)
+        val missingNas = NasShareArchiveDownloader.cacheFile(
+            NasShareArchiveDownloader.cacheDirectory(context.cacheDir),
+            share,
+            nasEntry
+        ).apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04))
+            NasCachedArchiveStore.prepareForReading(context, this, share, nasEntry, downloaded = true)
+        }
+        val historyBooks = (1..29).map { idx ->
+            validComicFile(ordinaryDir, "h_$idx.cbz", pages = 2).also { ReadingHistoryStore.record(context, it) }
+        }
+        ReadingHistoryStore.record(context, missingNas)
+        assertTrue(missingNas.delete())
+
+        // 100 favorite ordinary comics (last item in list is ebook TXT for variety).
+        val favBooks = (1..99).map { idx ->
+            validComicFile(ordinaryDir, "f_$idx.cbz", pages = 2).also { FavoriteComicStore.record(context, it) }
+        } + File(ordinaryDir, "novel.txt").apply { writeText("hello") }.also { FavoriteComicStore.record(context, it) }
+
+        // 20 ordinary favorite paths where first two share the same folder name under parentOne / parentTwo.
+        val parentOne = File(storageRoot, "parentOne").apply { check(mkdir()) }
+        val parentTwo = File(storageRoot, "parentTwo").apply { check(mkdir()) }
+        val dupOne = File(parentOne, "SameName").apply { check(mkdir()) }
+        val dupTwo = File(parentTwo, "SameName").apply { check(mkdir()) }
+        val pathDirs = listOf(dupOne, dupTwo) + (3..20).map { idx ->
+            File(storageRoot, "folder_$idx").apply { check(mkdir()) }
+        }
+        pathDirs.forEach { FavoritePathStore.record(context, it) }
+
+        val callbacksMax = RecordingCallbacks()
+        withHomeHost(executor, callbacksMax) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.cardHomePermission).visibility)
+            // Missing NAS was recorded most recently after historyBooks, so Hero shows it.
+            assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
+
+            val recentRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeRecent)
+            assertEquals(29, recentRv.adapter!!.itemCount)
+            val favRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            assertEquals(100, favRv.adapter!!.itemCount)
+
+            // Clicking Recent item -> HISTORY_RESUME, Favorites item -> FAVORITE_OPEN, Path slot 0 -> onOpenFavoritePath.
+            val recentFirst = recentRv.findViewHolderForAdapterPosition(0)!!.itemView
+            recentFirst.performClick()
+            assertEquals(HomeBookAction.HISTORY_RESUME, callbacksMax.openedBooks.single().second)
+            assertEquals(historyBooks.last(), callbacksMax.openedBooks.single().first.file)
+            callbacksMax.openedBooks.clear()
+
+            val favFirst = favRv.findViewHolderForAdapterPosition(0)!!.itemView
+            favFirst.performClick()
+            assertEquals(HomeBookAction.FAVORITE_OPEN, callbacksMax.openedBooks.single().second)
+            assertEquals(favBooks.first(), callbacksMax.openedBooks.single().first.file)
+            callbacksMax.openedBooks.clear()
+
+            // Paths: top 2 shown with parent folder disambiguation, All delivers all 20 ordinary paths.
+            assertEquals("SameName", host.rootView.findViewById<TextView>(R.id.tvHomePathName0).text.toString())
+            assertTrue(host.rootView.findViewById<TextView>(R.id.tvHomePathMeta0).text.toString().contains("parentOne"))
+            assertEquals("SameName", host.rootView.findViewById<TextView>(R.id.tvHomePathName1).text.toString())
+            assertTrue(host.rootView.findViewById<TextView>(R.id.tvHomePathMeta1).text.toString().contains("parentTwo"))
+            host.rootView.findViewById<View>(R.id.layoutHomePathSlot0).performClick()
+            assertEquals(dupOne, callbacksMax.openedPaths.single().item.directory)
+
+            host.rootView.findViewById<View>(R.id.btnHomeRecentAll).performClick()
+            host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).performClick()
+            host.rootView.findViewById<View>(R.id.btnHomePathsAll).performClick()
+            assertEquals(30, callbacksMax.allHistoryCalls.single().size)
+            assertEquals(100, callbacksMax.allFavoritesCalls.single().size)
+            assertEquals(20, callbacksMax.allPathsCalls.single().size)
+
+            // Now mix private items while PrivacySessionManager.isUnlocked == true: private items must still be hidden everywhere!
+            val hiddenDir = File(storageRoot, "hidden_vault").apply { check(mkdir()) }
+            val hiddenBook = validComicFile(hiddenDir, "secret.cbz", pages = 2)
+            assertTrue(PrivacyStore.addPrivacyDirectory(context, hiddenDir))
+            assertTrue(PrivacySessionManager.enterPrivacySpace(ordinaryDir.path, PrivacySessionManager.sessionEpoch))
+            assertTrue(PrivacySessionManager.isUnlocked)
+            ReadingHistoryStore.record(context, hiddenBook)
+            FavoriteComicStore.clear(context)
+            FavoriteComicStore.record(context, favBooks.first())
+            FavoriteComicStore.record(context, hiddenBook)
+            FavoritePathStore.clear(context)
+            FavoritePathStore.record(context, dupOne)
+            FavoritePathStore.record(context, hiddenDir)
+
+            callbacksMax.allHistoryCalls.clear()
+            callbacksMax.allFavoritesCalls.clear()
+            callbacksMax.allPathsCalls.clear()
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
+            assertEquals(28, recentRv.adapter!!.itemCount)
+            assertEquals(1, favRv.adapter!!.itemCount)
+            assertEquals(View.INVISIBLE, host.rootView.findViewById<View>(R.id.layoutHomePathSlot1).visibility)
+            host.rootView.findViewById<View>(R.id.btnHomeRecentAll).performClick()
+            host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).performClick()
+            host.rootView.findViewById<View>(R.id.btnHomePathsAll).performClick()
+            assertFalse(callbacksMax.allHistoryCalls.single().any { it.file == hiddenBook })
+            assertFalse(callbacksMax.allFavoritesCalls.single().any { it.file == hiddenBook })
+            assertFalse(callbacksMax.allPathsCalls.single().any { it.directory == hiddenDir })
+
+            // Revoke storage permission: grant card visible, local records hidden, NAS cache record remains!
+            ShadowManageExternalStorage.allowed = false
+            host.home.onPermissionStateChanged()
+            flushExecutorAndMain(executor)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.cardHomePermission).visibility)
+            host.rootView.findViewById<View>(R.id.btnHomeGrantPermission).performClick()
+            assertEquals(1, callbacksMax.requestPermissionCount)
+
+            // Hero keeps missingNas; Recent becomes empty; Favorites & Paths hide all external local records.
+            assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
+            assertEquals(View.GONE, recentRv.visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesEmpty).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.tvHomePathsEmpty).visibility)
+        }
+    }
+
+    @Test
+    fun sectionErrorsAreIsolatedAndIndependentRetryDoesNotCorruptPrefs() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val dir = File(storageRoot, "shelf_err").apply { check(mkdir()) }
+        val book = validComicFile(dir, "ok.cbz", pages = 2)
+        ReadingHistoryStore.record(context, book)
+        FavoriteComicStore.record(context, book)
+        FavoritePathStore.record(context, dir)
+
+        // Corrupt reading history JSON -> both Hero and Recent show error/retry, All disabled, Favorites & Paths unaffected.
+        context.getSharedPreferences("reading_history_prefs", Context.MODE_PRIVATE)
+            .edit().putString("reading_history", "{corrupt").commit()
+
+        withHomeHost(executor) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroError).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeRecentError).visibility)
+            assertFalse(host.rootView.findViewById<View>(R.id.btnHomeRecentAll).isEnabled)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesError).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.listHomeFavorites).visibility)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomePathsError).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomePathsGrid).visibility)
+            // Corrupt JSON preserved on failure (not overwritten!).
+            assertEquals("{corrupt", context.getSharedPreferences("reading_history_prefs", Context.MODE_PRIVATE).getString("reading_history", null))
+
+            // Recover history and corrupt favorites + paths independently.
+            ReadingHistoryStore.clear(context)
+            ReadingHistoryStore.record(context, book)
+            context.getSharedPreferences("favorite_comic_prefs", Context.MODE_PRIVATE)
+                .edit().putString("favorite_comics", "[]bad").commit()
+            context.getSharedPreferences("favorite_path_prefs", Context.MODE_PRIVATE)
+                .edit().putString("favorite_paths", "bad_paths").commit()
+
+            host.rootView.findViewById<View>(R.id.btnHomeHeroRetry).performClick()
+            flushExecutorAndMain(executor)
+
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).visibility)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomeHeroError).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesError).visibility)
+            assertFalse(host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).isEnabled)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomePathsError).visibility)
+            assertFalse(host.rootView.findViewById<View>(R.id.btnHomePathsAll).isEnabled)
+
+            FavoriteComicStore.clear(context)
+            FavoriteComicStore.record(context, book)
+            host.rootView.findViewById<View>(R.id.btnHomeFavoritesRetry).performClick()
+            flushExecutorAndMain(executor)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesError).visibility)
+            assertTrue(host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).isEnabled)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomePathsError).visibility)
+        }
+    }
+
+    @Test
+    fun readOnlyProgressCoversDelayedWritesStopLifecycleAndMissingOrUnpreparedNas() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val dir = File(storageRoot, "progress_books").apply { check(mkdir()) }
+        val mangaHero = validComicFile(dir, "hero.cbz", pages = 4)
+        val ebookFav = File(dir, "novel.epub").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+        val txtRecent = File(dir, "notes.txt").apply { writeText("notes") }
+
+        // NAS cache file whose prepareForReading was interrupted (has archive progress timestamp that differs from file.lastModified()).
+        val share = NasShareProfile("s2", "NAS", "127.0.0.1", "comics", "u", false)
+        val unpreparedEntry = NasDirectoryEntry("unprepared.cbz", "sub/unprepared.cbz", false, 88L, 1_700_000_123_000L)
+        val unpreparedNas = NasShareArchiveDownloader.cacheFile(
+            NasShareArchiveDownloader.cacheDirectory(context.cacheDir),
+            share,
+            unpreparedEntry
+        ).apply {
+            parentFile?.mkdirs()
+            createZipWithOnePng(this, 2)
+        }
+        val expectedTs = 1_700_000_123_000L
+        unpreparedNas.setLastModified(expectedTs)
+        ReaderProgressStore.prepareSave(context, unpreparedNas, 1, 0, totalCount = 2).commit()
+        val mismatchedTs = 1_700_000_999_000L
+        assertTrue(unpreparedNas.setLastModified(mismatchedTs))
+        assertEquals(mismatchedTs, unpreparedNas.lastModified())
+
+        // Missing NAS cache
+        val missingEntry = NasDirectoryEntry("missing.cbz", "sub/missing.cbz", false, 44L, 1_700_000_222_000L)
+        val missingNas = NasShareArchiveDownloader.cacheFile(
+            NasShareArchiveDownloader.cacheDirectory(context.cacheDir),
+            share,
+            missingEntry
+        ).apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04))
+            NasCachedArchiveStore.prepareForReading(context, this, share, missingEntry, downloaded = true)
+        }
+
+        ReadingHistoryStore.record(context, txtRecent)
+        ReadingHistoryStore.record(context, mangaHero)
+        FavoriteComicStore.record(context, missingNas)
+        FavoriteComicStore.record(context, unpreparedNas)
+        FavoriteComicStore.record(context, ebookFav)
+        assertTrue(missingNas.delete())
+
+        withHomeHost(executor) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            val heroProgressBar = host.rootView.findViewById<ProgressBar>(R.id.progressHomeHero)
+            val heroProgressText = host.rootView.findViewById<TextView>(R.id.tvHomeHeroProgressText)
+            assertEquals(View.GONE, heroProgressBar.visibility)
+            assertEquals(View.GONE, heroProgressText.visibility)
+
+            // Unprepared NAS keeps timestamp untouched and hides progress; missing NAS hides progress and shows redownload.
+            assertEquals(mismatchedTs, unpreparedNas.lastModified())
+            val favRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            // FavoriteComicStore iterates ascending addedAt: missingNas (0), unpreparedNas (1), ebookFav (2).
+            val missingHolder = favRv.findViewHolderForAdapterPosition(0)!!
+            val unpreparedHolder = favRv.findViewHolderForAdapterPosition(1)!!
+            val ebookHolder = favRv.findViewHolderForAdapterPosition(2)!!
+            assertEquals(View.GONE, missingHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
+            assertTrue(
+                missingHolder.itemView.findViewById<TextView>(R.id.tvHomeBookMeta).text.toString()
+                    .contains(context.getString(R.string.home_nas_cache_redownload))
+            )
+            assertNull(missingHolder.itemView.findViewById<View>(R.id.imgHomeBookCover).tag)
+            assertEquals(View.GONE, unpreparedHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
+            assertEquals(View.GONE, ebookHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
+
+            // Wait for hero cover decode (4 pages) + test delayed writes to BOTH ReaderProgressStore & EbookProgressStore!
+            val deadline = System.currentTimeMillis() + 5000
+            while (host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover).drawable !is BitmapDrawable &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(20)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            assertTrue(host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover).drawable is BitmapDrawable)
+
+            // Delayed save with unknown stored totalCount (null) should still use decoded 4-page count for hero!
+            ReaderProgressStore.prepareSave(context, mangaHero, 1, 0, totalCount = null).commit()
+            EbookProgressStore.save(context, ebookFav, EbookProgress(chapterIndex = 2, scrollFraction = 0.5f), chapterCount = 4)
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            assertEquals(View.VISIBLE, heroProgressBar.visibility)
+            assertEquals(4, heroProgressBar.max)
+            assertEquals(2, heroProgressBar.progress)
+            assertEquals(context.getString(R.string.home_progress_pages, 2, 4), heroProgressText.text.toString())
+
+            val ebookAfter = favRv.findViewHolderForAdapterPosition(2)!!
+            val ebookBar = ebookAfter.itemView.findViewById<ProgressBar>(R.id.progressHomeBook)
+            assertEquals(View.VISIBLE, ebookBar.visibility)
+            assertEquals(625, ebookBar.progress)
+            assertEquals(context.getString(R.string.home_progress_percent, 63), ebookAfter.itemView.findViewById<TextView>(R.id.tvHomeBookMeta).text.toString())
+            // Missing NAS & unprepared NAS remain hidden and timestamp unchanged after refresh.
+            assertEquals(mismatchedTs, unpreparedNas.lastModified())
+            assertEquals(View.GONE, favRv.findViewHolderForAdapterPosition(1)!!.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
+
+            // Hide & Stop Home, then perform delayed writes -> hidden listeners unregistered, content remains GONE & cleared!
+            host.home.onHide()
+            ReaderProgressStore.prepareSave(context, mangaHero, 3, 0, totalCount = 4).commit()
+            flushExecutorAndMain(executor)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).visibility)
+            assertEquals(View.GONE, heroProgressBar.visibility)
+
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.home.onStop()
+            EbookProgressStore.save(context, ebookFav, EbookProgress(chapterIndex = 3, scrollFraction = 0.5f), chapterCount = 4)
+            flushExecutorAndMain(executor)
+            assertEquals(View.GONE, favRv.visibility)
+        }
+    }
+
+    @Test
+    fun longPressOpensMenuWithoutResumeSupportsIndependentSectionRemoveFailureRetryAndVersionIsolation() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val dir = File(storageRoot, "actions_books").apply { check(mkdir()) }
+        val bookFirst = validComicFile(dir, "first.cbz", pages = 2)
+        val bookSecond = validComicFile(dir, "second.cbz", pages = 2)
+        val bookThird = validComicFile(dir, "third.cbz", pages = 2)
+
+        ReadingHistoryStore.record(context, bookThird)
+        ReadingHistoryStore.record(context, bookSecond)
+        ReadingHistoryStore.record(context, bookFirst)
+        FavoriteComicStore.record(context, bookFirst)
+
+        val callbacks = RecordingCallbacks()
+        withHomeHost(executor, callbacks) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            // Wait for covers in both Hero and Favorites (same bookFirst with distinct per-binding keys!).
+            val deadline = System.currentTimeMillis() + 5000
+            val favRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            while ((host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover).drawable !is BitmapDrawable ||
+                    favRv.findViewHolderForAdapterPosition(0)?.itemView?.findViewById<ImageView>(R.id.imgHomeBookCover)?.drawable !is BitmapDrawable) &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(20)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            val heroTag = host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover).tag as String
+            val favTag = favRv.findViewHolderForAdapterPosition(0)!!.itemView.findViewById<ImageView>(R.id.imgHomeBookCover).tag as String
+            assertNotSame(heroTag, favTag)
+
+            // Long press Hero Continue button & Hero Content must consume event without firing HISTORY_RESUME.
+            assertTrue(host.rootView.findViewById<View>(R.id.btnHomeHeroContinue).performLongClick())
+            assertTrue(callbacks.openedBooks.isEmpty())
+            var menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            assertEquals(3, (menuPopup.contentView as LinearLayout).childCount)
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.reader_preview))
+            assertEquals(HomeBookAction.PREVIEW, callbacks.openedBooks.single().second)
+            assertEquals(bookFirst, callbacks.openedBooks.single().first.file)
+            callbacks.openedBooks.clear()
+
+            // Long press Hero card -> Locate -> LOCATE.
+            assertTrue(host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).performLongClick())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.jump_to_path))
+            assertEquals(HomeBookAction.LOCATE, callbacks.openedBooks.single().second)
+            callbacks.openedBooks.clear()
+
+            // Long press Recent item -> consume & Remove -> removes ONLY bookSecond from history, Hero & Favorites stay!
+            val recentRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeRecent)
+            assertTrue(recentRv.findViewHolderForAdapterPosition(0)!!.itemView.performLongClick())
+            assertTrue(callbacks.openedBooks.isEmpty())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_history))
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertEquals(listOf(bookFirst, bookThird), ReadingHistoryStore.items(context).map { it.file })
+            assertEquals("first", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
+
+            // Long press Hero card -> Remove from history -> removes ONLY history (promotes bookThird to Hero), Favorite stays untouched!
+            assertTrue(host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).performLongClick())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_history))
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            assertEquals(listOf(bookThird), ReadingHistoryStore.items(context).map { it.file })
+            assertEquals(listOf(bookFirst), FavoriteComicStore.items(context).map { it.file })
+            assertEquals("third", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
+            assertEquals(1, favRv.adapter!!.itemCount)
+
+            // Failed delete (history pref corrupt when Remove clicked): shows Toast, refreshes to error/retry, Favorites stay untouched!
+            assertTrue(host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).performLongClick())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            context.getSharedPreferences("reading_history_prefs", Context.MODE_PRIVATE)
+                .edit().putString("reading_history", "{corrupt").commit()
+            ShadowToast.reset()
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_history))
+            assertEquals(context.getString(R.string.home_remove_failed), ShadowToast.getTextOfLatestToast())
+            flushExecutorAndMain(executor)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroError).visibility)
+            assertEquals(listOf(bookFirst), FavoriteComicStore.items(context).map { it.file })
+
+            // Restore history and test external replacement at same path: Hero click rejects replaced file and refreshes.
+            ReadingHistoryStore.clear(context)
+            ReadingHistoryStore.record(context, bookThird)
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            bookThird.writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04, 0x09, 0x08))
+            ShadowToast.reset()
+            host.rootView.findViewById<View>(R.id.btnHomeHeroContinue).performClick()
+            assertTrue(callbacks.openedBooks.isEmpty())
+            assertEquals(context.getString(R.string.home_item_removed_retry), ShadowToast.getTextOfLatestToast())
+            flushExecutorAndMain(executor)
+
+            // Test Favorite long press remove -> keeps History untouched!
+            val favItemView = favRv.findViewHolderForAdapterPosition(0)!!.itemView
+            assertTrue(favItemView.performLongClick())
+            assertTrue(callbacks.openedBooks.isEmpty())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_favorite))
+            flushExecutorAndMain(executor)
+            assertTrue(FavoriteComicStore.items(context).isEmpty())
+            assertEquals(listOf(bookThird), ReadingHistoryStore.items(context).map { it.file })
+
+            // Verify different versions at same path don't collide on versionKey when replaced + refreshed.
+            val prevTag = host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover).tag as? String
+            assertNotNull(prevTag)
+            bookThird.writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04, 0x01, 0x02, 0x03))
+            bookThird.setLastModified(System.currentTimeMillis() + 5000L)
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            val newTag = host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover).tag as? String
+            assertNotNull(newTag)
+            assertNotSame(prevTag, newTag)
+        }
+    }
+
+    @Test
+    fun scrollAnchorsSurviveRefreshAndClampSafelyWhenItemsShrink() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val dir = File(storageRoot, "scroll_books").apply { check(mkdir()) }
+        val historyBooks = (1..12).map { idx ->
+            validComicFile(dir, "hist_$idx.cbz", pages = 1).also { ReadingHistoryStore.record(context, it) }
+        }
+        val favBooks = (1..12).map { idx ->
+            validComicFile(dir, "fav_$idx.cbz", pages = 1).also { FavoriteComicStore.record(context, it) }
+        }
+
+        withHomeHost(executor) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot(width = 360, height = 420)
+
+            val scrollRoot = host.rootView.findViewById<NestedScrollView>(R.id.homeContentRoot)
+            val recentRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeRecent)
+            val favRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            val recentLm = recentRv.layoutManager as LinearLayoutManager
+            val favLm = favRv.layoutManager as LinearLayoutManager
+
+            scrollRoot.scrollTo(0, 120)
+            recentLm.scrollToPositionWithOffset(6, -12)
+            favLm.scrollToPositionWithOffset(7, -8)
+            host.layoutRoot(width = 360, height = 420)
+            val expectedVertical = scrollRoot.scrollY
+            val expectedRecentPos = recentLm.findFirstVisibleItemPosition()
+            val expectedFavPos = favLm.findFirstVisibleItemPosition()
+            assertTrue(expectedRecentPos > 0)
+            assertTrue(expectedFavPos > 0)
+
+            // Same-size refresh keeps anchors.
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            host.layoutRoot(width = 360, height = 420)
+            assertEquals(expectedVertical, scrollRoot.scrollY)
+            assertEquals(expectedRecentPos, recentLm.findFirstVisibleItemPosition())
+            assertEquals(expectedFavPos, favLm.findFirstVisibleItemPosition())
+
+            // Shrink items sharply (keep only 3 history, 2 favorites) -> clamps safely without crash.
+            ReadingHistoryStore.clear(context)
+            historyBooks.take(3).forEach { ReadingHistoryStore.record(context, it) }
+            FavoriteComicStore.clear(context)
+            favBooks.take(2).forEach { FavoriteComicStore.record(context, it) }
+
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            host.layoutRoot(width = 360, height = 420)
+            assertEquals(2, recentRv.adapter!!.itemCount)
+            assertEquals(2, favRv.adapter!!.itemCount)
+            assertTrue(recentLm.findFirstVisibleItemPosition() in 0..1)
+            assertTrue(favLm.findFirstVisibleItemPosition() in 0..1)
+        }
+    }
+
+    private fun clickMenuRow(container: LinearLayout, label: String) {
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i) as? TextView ?: continue
+            if (child.text?.toString() == label) {
+                assertTrue(child.performClick())
+                shadowOf(Looper.getMainLooper()).idle()
+                return
+            }
+        }
+        throw AssertionError("Menu row '$label' not found")
+    }
+
+    private fun flushExecutorAndMain(executor: ExecutorService) {
+        shadowOf(Looper.getMainLooper()).idle()
+        executor.submit {}.get(5, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idle()
+        executor.submit {}.get(5, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun validComicFile(dir: File, name: String, pages: Int): File =
+        createZipWithOnePng(File(dir, name), pages)
+
+    private fun createZipWithOnePng(target: File, pages: Int): File {
+        val pngBytes = Base64.decode(TINY_PNG_BASE64, Base64.DEFAULT)
+        ZipOutputStream(target.outputStream()).use { zip ->
+            repeat(pages) { index ->
+                zip.putNextEntry(ZipEntry("page_$index.png"))
+                zip.write(pngBytes)
+                zip.closeEntry()
+            }
+        }
+        return target
+    }
+
+    private fun clearAllPrefsAndCaches() {
+        ReadingHistoryStore.clear(context)
+        FavoriteComicStore.clear(context)
+        FavoritePathStore.clear(context)
+        PrivacySessionManager.lock()
+        PrivacySessionManager.consumePendingNormalRestorePath()
+        PrivacyStore.privacyDirectories(context)
+            .forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
+        NasShareArchiveDownloader.cacheDirectory(context.cacheDir).deleteRecursively()
+        context.getSharedPreferences("reader_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("ebook_progress_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("nas_cached_archive_sources", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    private data class HomeHostFixture(
+        val activity: Activity,
+        val rootView: View,
+        val home: HomeContent
+    ) {
+        fun layoutRoot(width: Int = 480, height: Int = 1200) {
+            rootView.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+            )
+            rootView.layout(0, 0, width, height)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    private fun withHomeHost(
+        executor: ExecutorService,
+        callbacks: RecordingCallbacks = RecordingCallbacks(),
+        block: (HomeHostFixture) -> Unit
+    ) {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        activity.setTheme(R.style.Theme_ComicLab)
+        val rootView = LayoutInflater.from(activity).inflate(R.layout.view_home_content, null)
+        activity.setContentView(rootView)
+        val home = HomeContent(activity, rootView, executor, callbacks)
+        val fixture = HomeHostFixture(activity, rootView, home)
+        try {
+            fixture.layoutRoot()
+            block(fixture)
+        } finally {
+            home.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    private class RecordingCallbacks(
+        var active: Boolean = true,
+        var nasEnabled: Boolean = true
+    ) : HomeContent.Callbacks {
+        val openedBooks = mutableListOf<Pair<HomeBookEntry, HomeBookAction>>()
+        val openedPaths = mutableListOf<HomePathEntry>()
+        val allHistoryCalls = mutableListOf<List<ReadingHistoryStore.Item>>()
+        val allFavoritesCalls = mutableListOf<List<FavoriteComicStore.Item>>()
+        val allPathsCalls = mutableListOf<List<FavoritePathStore.Item>>()
+        var browseLocalCount = 0
+        var browseNasCount = 0
+        var requestPermissionCount = 0
+        var ordinaryDataChangedCount = 0
+
+        override fun isActive(): Boolean = active
+        override fun isNasFeatureEnabled(): Boolean = nasEnabled
+        override fun onOpenBook(entry: HomeBookEntry, action: HomeBookAction) {
+            openedBooks.add(entry to action)
+        }
+        override fun onOpenFavoritePath(entry: HomePathEntry) {
+            openedPaths.add(entry)
+        }
+        override fun onOpenAllHistory(ordinaryItems: List<ReadingHistoryStore.Item>) {
+            allHistoryCalls.add(ordinaryItems)
+        }
+        override fun onOpenAllFavorites(ordinaryItems: List<FavoriteComicStore.Item>) {
+            allFavoritesCalls.add(ordinaryItems)
+        }
+        override fun onOpenAllPaths(ordinaryItems: List<FavoritePathStore.Item>) {
+            allPathsCalls.add(ordinaryItems)
+        }
+        override fun onBrowseLocal() {
+            browseLocalCount++
+        }
+        override fun onBrowseNas() {
+            browseNasCount++
+        }
+        override fun onRequestStoragePermission() {
+            requestPermissionCount++
+        }
+        override fun onOrdinaryDataChanged() {
+            ordinaryDataChangedCount++
+        }
+    }
+
+    private class RecordingExecutorService(
+        private val delegate: ExecutorService
+    ) : ExecutorService by delegate {
+        val submitCount = AtomicInteger(0)
+        val cancelFlags = mutableListOf<Boolean>()
+        val shutdownCalled = AtomicBoolean(false)
+
+        override fun submit(task: Runnable): Future<*> {
+            submitCount.incrementAndGet()
+            val delegateFuture = delegate.submit(task)
+            return wrapFuture(delegateFuture)
+        }
+
+        override fun <T : Any?> submit(task: Callable<T>): Future<T> {
+            submitCount.incrementAndGet()
+            return wrapFuture(delegate.submit(task))
+        }
+
+        override fun <T : Any?> submit(task: Runnable, result: T): Future<T> {
+            submitCount.incrementAndGet()
+            return wrapFuture(delegate.submit(task, result))
+        }
+
+        override fun shutdown() {
+            shutdownCalled.set(true)
+            delegate.shutdown()
+        }
+
+        override fun shutdownNow(): MutableList<Runnable> {
+            shutdownCalled.set(true)
+            return delegate.shutdownNow()
+        }
+
+        private fun <T> wrapFuture(inner: Future<T>): Future<T> {
+            return object : Future<T> by inner {
+                override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
+                    cancelFlags.add(mayInterruptIfRunning)
+                    return inner.cancel(mayInterruptIfRunning)
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val TINY_PNG_BASE64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+1N8AAAAASUVORK5CYII="
+    }
+}
