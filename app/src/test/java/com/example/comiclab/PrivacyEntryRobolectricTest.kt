@@ -532,6 +532,7 @@ class PrivacyEntryRobolectricTest {
             Robolectric.buildActivity(MainActivity::class.java).setup().use { browser ->
                 val oldActivity = browser.get()
                 val oldMarks = ReflectionHelpers.getField<ExecutorService>(oldActivity, "privacyMarkExecutor")
+                assertTrue(oldActivity.findViewById<View>(R.id.btnSourceLocal).performClick())
                 awaitDirectory(oldActivity)
                 assertTrue(privacyDirectoryAction(oldActivity, directory).performClick())
                 // Acquiring this lock means the mark can reach the writer even when its Activity shuts down.
@@ -1005,6 +1006,52 @@ class PrivacyEntryRobolectricTest {
         }
     }
 
+    @Test fun exitingPrivacyToHomeProtectsUntilPreDrawAndSurvivesImmediateSwitch() {
+        val root = root()
+        val hidden = File(root, "private box").apply { check(mkdir()) }
+        File(hidden, "book.cbz").writeText("fixture")
+        assertTrue(PrivacyStore.initializeCredentials(app, pin, pattern))
+        assertTrue(PrivacyStore.addPrivacyDirectory(app, hidden))
+        NasShareStore.setNasEnabled(app, true)
+        withMain(root) { activity ->
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectory(activity)
+            assertTrue(isSecure(activity.window))
+
+            // 1. Exiting privacy directly to HOME holds FLAG_SECURE until pre-draw clears it.
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            assertFalse(PrivacySessionManager.isUnlocked)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.homeContentRoot).visibility)
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.fileListPanel).visibility)
+            assertTrue(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertTrue(isSecure(activity.window))
+
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            idle()
+            assertFalse(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertFalse(isSecure(activity.window))
+
+            // 2. Switching HOME -> LOCAL BEFORE pre-draw completes still reschedules and releases FLAG_SECURE.
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectory(activity)
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectory(activity)
+            assertTrue(isSecure(activity.window))
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            assertTrue(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertTrue(isSecure(activity.window))
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectory(activity)
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            idle()
+            assertFalse(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertFalse(isSecure(activity.window))
+        }
+    }
+
     private fun root(): File = folder.newFolder("storage").also {
         ShadowEnvironment.setExternalStorageDirectory(it.toPath())
     }
@@ -1013,8 +1060,10 @@ class PrivacyEntryRobolectricTest {
         assertTrue(app.getSharedPreferences("saf_prefs", 0).edit()
             .putString("current_path", directory.path).putBoolean("storage_permission_prompted", true).commit())
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller: ActivityController<MainActivity> ->
-            awaitDirectory(controller.get())
-            block(controller.get())
+            val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectory(activity)
+            block(activity)
         }
     }
 

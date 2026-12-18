@@ -39,6 +39,10 @@ class ClassifyMenuVisibilityTest {
             ) as MainActivity
 
             instrumentation.runOnMainSync {
+                activity!!.findViewById<View>(R.id.btnSourceLocal).performClick()
+            }
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
                 activity!!.findViewById<View>(R.id.btnClassify).performClick()
             }
             instrumentation.waitForIdleSync()

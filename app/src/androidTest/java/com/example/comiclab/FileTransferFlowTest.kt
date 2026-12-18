@@ -1249,7 +1249,12 @@ class FileTransferFlowTest {
             }
             resumedActivity != null
         }
-        return checkNotNull(resumedActivity)
+        val launched = checkNotNull(resumedActivity)
+        instrumentation.runOnMainSync {
+            assertTrue(launched.findViewById<View>(R.id.btnSourceLocal).performClick())
+        }
+        instrumentation.waitForIdleSync()
+        return launched
     }
 
     private fun awaitTransferModeEnded() {

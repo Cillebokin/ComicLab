@@ -85,6 +85,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             assertEquals(original.path, activity.currentPathForTest)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
@@ -117,6 +118,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             val list = activity.findViewById<ListView>(R.id.listFiles)
             list.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
@@ -168,6 +170,7 @@ class MainActivityNavigationTest {
             val activity = controller.get()
             val list = activity.findViewById<ListView>(R.id.listFiles)
             val path = activity.findViewById<EditText>(R.id.etPath)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             assertEquals(root.path, activity.currentPathForTest)
             assertEquals(listOf(ordinary), displayedFiles(list))
@@ -232,6 +235,7 @@ class MainActivityNavigationTest {
 
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
             awaitDirectoryLoad(activity)
@@ -286,6 +290,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             val panels = ReflectionHelpers.getField<SidePanelController>(activity, "sidePanelController")
             fun <T> openPanel(button: Int, adapterName: String): List<T> {
@@ -386,6 +391,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             val list = activity.findViewById<ListView>(R.id.listFiles)
             assertTrue(list.adapter.count > 0)
@@ -417,6 +423,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             assertEquals(3, activity.findViewById<ListView>(R.id.listFiles).adapter.count)
             assertEquals(current.absolutePath,
@@ -455,7 +462,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
-            awaitDirectoryLoad(activity)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
 
             listOf(
                 File(privateDirectory, "private.txt").absolutePath,
@@ -464,11 +471,18 @@ class MainActivityNavigationTest {
             ).forEach { targetPath ->
                 deliverCenterTarget(activity, targetPath)
                 awaitDirectoryLoad(activity)
+                assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
                 assertEquals(
                     storageRoot.canonicalPath,
                     File(activity.currentPathForTest).canonicalPath
                 )
             }
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectoryLoad(activity)
+            assertEquals(
+                storageRoot.canonicalPath,
+                File(activity.currentPathForTest).canonicalPath
+            )
         } finally {
             controller.pause().stop().destroy()
             privateDirectory.deleteRecursively()
@@ -529,6 +543,9 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java, launchIntent).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+            assertEquals(storageRoot.canonicalPath, File(activity.currentPathForTest).canonicalPath)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             assertEquals(storageRoot.canonicalPath, File(activity.currentPathForTest).canonicalPath)
         } finally {
@@ -551,6 +568,8 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             assertTrue(
                 File(activity.currentPathForTest).canonicalPath != privateDirectory.canonicalPath
@@ -584,6 +603,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             val list = activity.findViewById<ListView>(R.id.listFiles)
             list.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
@@ -623,6 +643,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val originalActivity = controller.get()
+            assertTrue(originalActivity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(originalActivity)
             val originalList = originalActivity.findViewById<ListView>(R.id.listFiles)
             originalList.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
@@ -687,6 +708,8 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectoryLoad(activity)
             activity.findViewById<View>(R.id.btnBack).performClick()
 
             assertEquals(
@@ -740,6 +763,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             val panels = ReflectionHelpers.getField<SidePanelController>(activity, "sidePanelController")
 
@@ -892,6 +916,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             val panels = ReflectionHelpers.getField<SidePanelController>(activity, "sidePanelController")
 
@@ -1264,6 +1289,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             val list = activity.findViewById<ListView>(R.id.listFiles)
             val etPath = activity.findViewById<EditText>(R.id.etPath)
@@ -1419,6 +1445,7 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitDirectoryLoad(activity)
             fun isSecureWindow(): Boolean =
                 activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
@@ -1501,9 +1528,15 @@ class MainActivityNavigationTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
-            awaitDirectoryLoad(activity)
             val cacheButton = activity.findViewById<android.widget.TextView>(R.id.btnNasCacheManagement)
             val emptyCacheButton = activity.findViewById<android.widget.TextView>(R.id.btnNasCacheManagementEmpty)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+            assertEquals(context.getString(R.string.nas_cache_button_empty), cacheButton.text.toString())
+            assertEquals(View.GONE, cacheButton.visibility)
+            assertEquals(View.GONE, emptyCacheButton.visibility)
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectoryLoad(activity)
             assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
             assertEquals(context.getString(R.string.nas_cache_button_empty), cacheButton.text.toString())
             assertEquals(View.GONE, cacheButton.visibility)

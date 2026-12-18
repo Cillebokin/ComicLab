@@ -2,7 +2,7 @@
     <string name="app_name">ComicLab</string>
     <string name="source_home">首页</string>
     <string name="source_nas">NAS</string>
-    <string name="source_local">本机</string>
+    <string name="source_local">本地</string>
     <string name="nas_not_connected_path">NAS / 未连接</string>
     <string name="nas_not_connected_title">NAS尚未连接</string>
     <string name="nas_not_connected_message">添加共享后，可在这里查看漫画</string>

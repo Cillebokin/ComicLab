@@ -163,7 +163,14 @@ class NasLocalDownloadPrivacyTest {
                 assertTrue(settings.isFinishing)
             }
             controller.start().resume()
-            assertEquals(View.GONE, activity.findViewById<View>(R.id.sourceSwitchDock).visibility)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.sourceSwitchDock).visibility)
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.btnSourceNas).visibility)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+            assertFalse(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(isSecure(activity))
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
         }
 
     private fun checkLocalScrollAfterNasSwitch(returnToLocal: (ActivityController<MainActivity>) -> Unit) {
@@ -301,7 +308,9 @@ class NasLocalDownloadPrivacyTest {
             .putString("current_path", directory.path)
             .putBoolean("storage_permission_prompted", true).commit())
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
-            awaitDirectory(controller.get())
+            val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectory(activity)
             block(controller)
         }
     }

@@ -30,6 +30,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.text.format.Formatter
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.webkit.MimeTypeMap
@@ -49,6 +50,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.doOnPreDraw
+import com.example.comiclab.core.settings.ComicLabProgressFileVersion
 import com.example.comiclab.core.store.FavoriteComicStore
 import com.example.comiclab.core.store.FavoritePathStore
 import com.example.comiclab.core.store.PrefsGateway
@@ -71,7 +73,11 @@ import com.example.comiclab.core.nas.NasShareStore
 import com.example.comiclab.ebook.ReaderFileDetector
 import com.example.comiclab.ebook.ReaderFileType
 import com.example.comiclab.ui.browser.FileListAdapter
+import com.example.comiclab.ui.browser.HomeBookAction
+import com.example.comiclab.ui.browser.HomeContent
 import com.example.comiclab.ui.browser.NasFileListAdapter
+import com.example.comiclab.ui.browser.panels.captureOrdinaryBookTarget
+import com.example.comiclab.ui.browser.panels.captureOrdinaryDirectoryTarget
 import com.example.comiclab.ui.reader.enhance.ArchiveEnhancementDialog
 import com.example.comiclab.ui.reader.translation.ArchiveTranslationDialog
 import com.example.comiclab.core.archive.ComicConversionTarget
@@ -107,8 +113,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
@@ -120,6 +128,11 @@ class MainActivity : AppCompatActivity() {
         val count: TextView
     )
 
+    private lateinit var linearLayoutPath: View
+    private lateinit var linearLayoutTool: View
+    private lateinit var fileListPanel: View
+    private lateinit var homeContentRoot: View
+    private lateinit var homeContent: HomeContent
     private lateinit var listView: ListView
     private lateinit var privacyPullDownLayout: PrivacyPullDownLayout
     private lateinit var etPath: EditText
@@ -159,12 +172,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sourceSwitchDock: View
     private lateinit var sourceSwitchTrack: View
     private lateinit var sourceSwitchThumb: View
+    private lateinit var sourceSwitchButtons: View
     private lateinit var sourceNasButton: View
+    private lateinit var sourceHomeButton: View
     private lateinit var sourceLocalButton: View
     private lateinit var sourceNasIcon: ImageView
+    private lateinit var sourceHomeIcon: ImageView
     private lateinit var sourceLocalIcon: ImageView
     private lateinit var sourceNasLabel: TextView
+    private lateinit var sourceHomeLabel: TextView
     private lateinit var sourceLocalLabel: TextView
+    private var sourceSwitchLayoutListener: View.OnLayoutChangeListener? = null
+    private var scrimAccessibilityListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private lateinit var fileListAdapter: FileListAdapter
     private lateinit var nasFileListAdapter: NasFileListAdapter
 
@@ -290,14 +309,38 @@ class MainActivity : AppCompatActivity() {
     private var pendingCenterTargetPath: String? = null
     private var pendingCenterTargetPrivacyEpoch: Long? = null
     @Volatile
-    private var selectedPage: MainPage = MainPage.LOCAL
+    private var selectedPage: MainPage = MainPage.HOME
     private val isLocalPageSelected: Boolean
         get() = selectedPage == MainPage.LOCAL
     private val isNasSourceSelected: Boolean
         get() = selectedPage == MainPage.NAS
     private var sourceTransitionGeneration = 0
+    private var lastHomeKnownStoragePermission: Boolean? = null
+    private var homeOpenGeneration = 0
+    private var activeHomeOpen: HomeOpenOperation? = null
     private var pendingLocalDownloadDirectory: File? = null
     private var currentPath = STORAGE_ROOT_PATH
+
+    private data class HomeOpenOperation(
+        val generation: Int,
+        val epoch: Long,
+        val target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
+        val action: HomeBookAction,
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var future: Future<*>? = null,
+        @Volatile var launched: Boolean = false
+    )
+
+    private sealed interface HomeOpenOutcome {
+        data class Ready(
+            val directRead: Boolean,
+            val finalVersion: ComicLabProgressFileVersion
+        ) : HomeOpenOutcome
+
+        data object ItemChangedOrMissing : HomeOpenOutcome
+        data object Failed : HomeOpenOutcome
+    }
+
     internal enum class NasOpenOrigin {
         HOME,
         BROWSER
@@ -462,6 +505,10 @@ class MainActivity : AppCompatActivity() {
             lightStatusBars = true
         )
 
+        linearLayoutPath = findViewById(R.id.linearLayoutPath)
+        linearLayoutTool = findViewById(R.id.linearLayoutTool)
+        fileListPanel = findViewById(R.id.fileListPanel)
+        homeContentRoot = findViewById(R.id.homeContentRoot)
         listView = findViewById(R.id.listFiles)
         privacyPullDownLayout = findViewById(R.id.privacyPullDownLayout)
         privacyPullDownLayout.canTriggerPullDown = { canUnlockPrivacyFromBrowser() && !privacyAuthVisible }
@@ -509,12 +556,87 @@ class MainActivity : AppCompatActivity() {
         sourceSwitchDock = findViewById(R.id.sourceSwitchDock)
         sourceSwitchTrack = findViewById(R.id.sourceSwitchTrack)
         sourceSwitchThumb = findViewById(R.id.sourceSwitchThumb)
+        sourceSwitchButtons = findViewById(R.id.sourceSwitchButtons)
         sourceNasButton = findViewById(R.id.btnSourceNas)
+        sourceHomeButton = findViewById(R.id.btnSourceHome)
         sourceLocalButton = findViewById(R.id.btnSourceLocal)
         sourceNasIcon = findViewById(R.id.ivSourceNasIcon)
+        sourceHomeIcon = findViewById(R.id.ivSourceHomeIcon)
         sourceLocalIcon = findViewById(R.id.ivSourceLocalIcon)
         sourceNasLabel = findViewById(R.id.tvSourceNasLabel)
+        sourceHomeLabel = findViewById(R.id.tvSourceHomeLabel)
         sourceLocalLabel = findViewById(R.id.tvSourceLocalLabel)
+        homeContent = HomeContent(
+            context = this,
+            rootView = homeContentRoot,
+            snapshotExecutor = nasCacheExecutor,
+            callbacks = object : HomeContent.Callbacks {
+                override fun isActive(): Boolean =
+                    selectedPage == MainPage.HOME && isActivityResumed && !isFinishing && !isDestroyed
+
+                override fun isNasFeatureEnabled(): Boolean = NasShareStore.isNasEnabled(this@MainActivity)
+
+                override fun onOpenBook(
+                    entry: com.example.comiclab.ui.browser.HomeBookEntry,
+                    action: HomeBookAction
+                ) {
+                    if (action == HomeBookAction.LOCATE) {
+                        locateHomeBook(entry.target)
+                    } else {
+                        openHomeBook(entry.target, action)
+                    }
+                }
+
+                override fun onOpenFavoritePath(entry: com.example.comiclab.ui.browser.HomePathEntry) {
+                    openFavoritePathFromHome(entry.target)
+                }
+
+                override fun onOpenAllHistory(ordinaryItems: List<ReadingHistoryStore.Item>) {
+                    openAllHistoryFromHome(ordinaryItems)
+                }
+
+                override fun onOpenAllFavorites(ordinaryItems: List<FavoriteComicStore.Item>) {
+                    openAllFavoritesFromHome(ordinaryItems)
+                }
+
+                override fun onOpenAllPaths(ordinaryItems: List<FavoritePathStore.Item>) {
+                    openAllPathsFromHome(ordinaryItems)
+                }
+
+                override fun onBrowseLocal() {
+                    selectFileSource(MainPage.LOCAL)
+                }
+
+                override fun onBrowseNas() {
+                    if (NasShareStore.isNasEnabled(this@MainActivity)) {
+                        selectFileSource(MainPage.NAS)
+                    }
+                }
+
+                override fun onRequestStoragePermission() {
+                    openManageAllFilesAccessSettings()
+                }
+            }
+        )
+        sourceSwitchLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (!isFinishing && !isDestroyed) {
+                sourceSwitchTrack.post {
+                    if (!isFinishing && !isDestroyed) {
+                        syncSourceSwitchTrackWidth()
+                        alignSourceSwitchThumb(selectedPage, animate = false)
+                    }
+                }
+            }
+        }.also { listener ->
+            sourceSwitchDock.addOnLayoutChangeListener(listener)
+            sourceSwitchTrack.addOnLayoutChangeListener(listener)
+            sourceSwitchButtons.addOnLayoutChangeListener(listener)
+        }
+        scrimAccessibilityListener = ViewTreeObserver.OnGlobalLayoutListener {
+            syncScrimAccessibility()
+        }.also { listener ->
+            readingHistoryScrim.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        }
 
         fileListAdapter = FileListAdapter(
             context = this,
@@ -553,6 +675,7 @@ class MainActivity : AppCompatActivity() {
             clearNasListTouchState(view)
         }
         sourceNasButton.setOnClickListener { selectFileSource(MainPage.NAS) }
+        sourceHomeButton.setOnClickListener { selectFileSource(MainPage.HOME) }
         sourceLocalButton.setOnClickListener { selectFileSource(MainPage.LOCAL) }
         btnNasManageShares.setOnClickListener { openNasShareSettings() }
         btnNasSwitchShare.setOnClickListener {
@@ -623,6 +746,7 @@ class MainActivity : AppCompatActivity() {
 
         readingHistoryScrim.setOnClickListener {
             sidePanelController.dismissSidePanels()
+            syncScrimAccessibility()
         }
 
         btnFavoriteComics.setOnClickListener {
@@ -782,6 +906,9 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         isActivityResumed = true
         nasActivityForeground = true
+        if (activeHomeOpen?.launched == true) {
+            activeHomeOpen = null
+        }
         if (privacyBrowserActive && !Environment.isExternalStorageManager()) PrivacySessionManager.lock()
         val restorePath = PrivacySessionManager.consumePendingNormalRestorePath()
         if (restorePath != null) {
@@ -794,12 +921,14 @@ class MainActivity : AppCompatActivity() {
         }
         showInterruptedExportNotice()
         updateIncognitoModeButton()
+        val pageBeforeNasRefresh = selectedPage
         val generationBeforeNasRefresh = directoryLoadGeneration.get()
         refreshNasFeatureAvailability()
         if (directoryLoadGeneration.get() != generationBeforeNasRefresh && isLocalPageSelected) {
             skipNextResumeDirectoryReload = true
         }
         clearFileListTouchState()
+        syncScrimAccessibility()
         if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser && !safePrivacyDrawScheduled) {
             scheduleSafePrivacyDraw()
             window.decorView.invalidate()
@@ -807,6 +936,16 @@ class MainActivity : AppCompatActivity() {
         when (selectedPage) {
             MainPage.HOME -> {
                 skipNextResumeDirectoryReload = false
+                if (pageBeforeNasRefresh == MainPage.HOME) {
+                    val hasPermission = Environment.isExternalStorageManager()
+                    if (lastHomeKnownStoragePermission != null &&
+                        lastHomeKnownStoragePermission != hasPermission
+                    ) {
+                        homeContent.onHide()
+                    }
+                    lastHomeKnownStoragePermission = hasPermission
+                    homeContent.onShow()
+                }
             }
             MainPage.NAS -> {
                 skipNextResumeDirectoryReload = false
@@ -849,10 +988,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         isActivityResumed = false
+        if (activeHomeOpen?.launched == true) {
+            activeHomeOpen = null
+        } else {
+            cancelHomeOpenOperation()
+        }
         if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser) {
             cancelSafePrivacyDrawListener()
         }
         sidePanelController.dismissSidePanels()
+        syncScrimAccessibility()
         clearFileListTouchState()
         saveCurrentPath()
         super.onPause()
@@ -860,6 +1005,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         nasActivityForeground = false
+        cancelHomeOpenOperation()
+        if (::homeContent.isInitialized) {
+            homeContent.onStop()
+        }
         invalidateNasInteractions()
         super.onStop()
     }
@@ -897,6 +1046,25 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         cancelSafePrivacyDrawListener()
+        cancelHomeOpenOperation()
+        if (::homeContent.isInitialized) {
+            homeContent.destroy()
+        }
+        sourceSwitchLayoutListener?.let { listener ->
+            if (::sourceSwitchDock.isInitialized) sourceSwitchDock.removeOnLayoutChangeListener(listener)
+            if (::sourceSwitchTrack.isInitialized) sourceSwitchTrack.removeOnLayoutChangeListener(listener)
+            if (::sourceSwitchButtons.isInitialized) sourceSwitchButtons.removeOnLayoutChangeListener(listener)
+        }
+        sourceSwitchLayoutListener = null
+        scrimAccessibilityListener?.let { listener ->
+            if (::readingHistoryScrim.isInitialized) {
+                val observer = readingHistoryScrim.viewTreeObserver
+                if (observer.isAlive) {
+                    observer.removeOnGlobalLayoutListener(listener)
+                }
+            }
+        }
+        scrimAccessibilityListener = null
         privacyMarkExecutor.shutdownNow()
         FileTransferWorkflowController.removeDetachedNormalPasteListener(detachedNormalPasteListener)
         PrivacySessionManager.removeListener(privacyLockListener)
@@ -1093,38 +1261,56 @@ class MainActivity : AppCompatActivity() {
             false
         }
 
+        val restoreFromSession = PrivacySessionManager.consumePendingNormalRestorePath()
+        if (restoreFromSession != null && !centerPrefersLocal) {
+            pendingNormalReturnPath = restoreFromSession
+        }
+
         val savedPage = savedInstanceState?.getString(KEY_SELECTED_PAGE)?.let { name ->
             MainPage.entries.firstOrNull { it.name == name }
         }
         val validRestoredPage = when {
             savedPage == MainPage.NAS && !nasEnabled -> null
-            savedPage == MainPage.HOME -> null
             else -> savedPage
         }
         val initialPage = when {
             centerPrefersLocal -> MainPage.LOCAL
-            pendingFileTransfer != null || PrivacySessionManager.isInPrivacySpace -> MainPage.LOCAL
+            pendingFileTransfer != null ||
+                PrivacySessionManager.isInPrivacySpace ||
+                pendingNormalReturnPath != null -> MainPage.LOCAL
             validRestoredPage != null -> validRestoredPage
-            else -> MainPage.LOCAL
+            else -> MainPage.HOME
         }
 
         selectedPage = initialPage
-        sourceSwitchDock.visibility = if (nasEnabled) View.VISIBLE else View.GONE
+        applySelectedPageChrome(initialPage)
+        sourceNasButton.visibility = if (nasEnabled) View.VISIBLE else View.GONE
+        sourceSwitchDock.visibility = View.VISIBLE
         updateSourceSwitchAppearance(initialPage, animate = false)
         updateFileTransferToolbar()
+        syncScrimAccessibility()
 
         when (initialPage) {
+            MainPage.HOME -> {
+                updateSourcePathDisplay()
+                showStoragePermissionNoticeIfNeeded()
+            }
             MainPage.NAS -> {
                 listView.visibility = View.GONE
                 nasEmptyState.visibility = View.VISIBLE
                 updateSourcePathDisplay()
                 updateNasCacheSummary()
             }
-            MainPage.LOCAL, MainPage.HOME -> {
+            MainPage.LOCAL -> {
                 listView.visibility = View.VISIBLE
                 nasEmptyState.visibility = View.GONE
                 if (!showStoragePermissionNoticeIfNeeded()) {
-                    initializeBrowserIfPermitted(restoredScrollState)
+                    val restorePath = if (!centerPrefersLocal) pendingNormalReturnPath else null
+                    if (restorePath != null && Environment.isExternalStorageManager()) {
+                        openNormalDirectoryAfterPrivacy(restorePath)
+                    } else {
+                        initializeBrowserIfPermitted(restoredScrollState)
+                    }
                     skipNextResumeDirectoryReload = true
                 }
             }
@@ -1175,6 +1361,7 @@ class MainActivity : AppCompatActivity() {
 
         invalidateNasInteractions()
         browserInitialized = true
+        pendingNormalReturnPath = null
         // 接受新的显式定位后，回到前台时不再恢复进入隐私区之前的目录。
         PrivacySessionManager.consumePendingNormalRestorePath()
         return true
@@ -1201,10 +1388,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (!isLocalPageSelected) {
+            if (selectedPage == MainPage.HOME) {
+                cancelHomeOpenOperation()
+                if (::homeContent.isInitialized) {
+                    homeContent.onHide()
+                }
+                sidePanelController.dismissSidePanelsImmediately()
+                syncScrimAccessibility()
+            }
             invalidateNasInteractions()
             cancelNasDirectoryRequest()
             pendingNormalReturnPath = null
             localDirectoryInvalidatedWhileHidden = false
+            if (safePrivacyDrawScheduled) {
+                cancelSafePrivacyDrawListener()
+            }
             listView.animate().cancel()
             nasEmptyState.animate().cancel()
             sourceTransitionGeneration++
@@ -1213,9 +1411,13 @@ class MainActivity : AppCompatActivity() {
             nasEmptyState.translationX = 0f
             nasEmptyState.alpha = 1f
             selectedPage = MainPage.LOCAL
+            applySelectedPageChrome(MainPage.LOCAL)
             listView.visibility = View.VISIBLE
             nasEmptyState.visibility = View.GONE
             updateSourceSwitchAppearance(MainPage.LOCAL, animate = false)
+            if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser && !safePrivacyDrawScheduled) {
+                scheduleSafePrivacyDraw()
+            }
         } else if (browserInitialized && !replacingPrivateBrowser) {
             captureFileListScrollState()?.let { state ->
                 if (privacyBrowserActive) privacyScrollStateCache.save(state)
@@ -1289,11 +1491,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onPrivacyBrowserLocked() {
+        cancelHomeOpenOperation()
         if (!preservingPendingNasReopenOnSwitch) {
             invalidateNasInteractions()
         }
         privacyPullDownLayout.cancelPull()
         sidePanelController.dismissSidePanelsImmediately()
+        syncScrimAccessibility()
+        if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
+            homeContent.invalidateAndConceal()
+        }
         if (!privacyBrowserActive) return
         privacyBrowserActive = false
         replacingPrivateBrowser = true
@@ -1327,6 +1534,7 @@ class MainActivity : AppCompatActivity() {
         val marks = PrivacyStore.privacyDirectories(this)
         if (marks == displayedPrivacyMarks) return
         displayedPrivacyMarks = marks
+        cancelHomeOpenOperation()
         interruptedExportNotice?.takeIf { it.isShowing }?.let { notice ->
             notice.window?.decorView?.visibility = View.INVISIBLE
             notice.dismiss()
@@ -1336,11 +1544,15 @@ class MainActivity : AppCompatActivity() {
         directoryChildCountCache.updatePrivacyMarks(marks)
         fileListAdapter.invalidateCollectionVisibility()
         sidePanelController.dismissSidePanelsImmediately()
+        syncScrimAccessibility()
         dismissBrowserItemMenu()
         dismissOrganizeUi()
         dismissBrowserOperationDialogs()
         fileTransferWorkflowController.onPrivacyMarksChanged()
         if (!isLocalPageSelected) {
+            if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
+                homeContent.invalidateAndConceal()
+            }
             if (browserInitialized) {
                 localDirectoryInvalidatedWhileHidden = true
             }
@@ -1520,6 +1732,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleSystemBack() {
         if (isBrowserTransferInProgress) {
+            return
+        }
+        if (::readingHistoryScrim.isInitialized && readingHistoryScrim.visibility == View.VISIBLE) {
+            sidePanelController.dismissSidePanels()
+            syncScrimAccessibility()
             return
         }
         if (browserPendingTransfer != null) {
@@ -2278,8 +2495,10 @@ class MainActivity : AppCompatActivity() {
 
         val canSwitchSource = pendingFileTransfer == null && !nasDownloadInProgress
         sourceNasButton.isEnabled = canSwitchSource
+        sourceHomeButton.isEnabled = canSwitchSource
         sourceLocalButton.isEnabled = canSwitchSource
         sourceNasButton.isSelected = isNasSourceSelected
+        sourceHomeButton.isSelected = selectedPage == MainPage.HOME
         sourceLocalButton.isSelected = isLocalPageSelected
         sourceSwitchTrack.alpha = if (canSwitchSource) 1f else 0.45f
 
@@ -2320,7 +2539,16 @@ class MainActivity : AppCompatActivity() {
         val previousPage = selectedPage
         var replacingLocal = false
         when (previousPage) {
-            MainPage.HOME -> Unit
+            MainPage.HOME -> {
+                if (!preservingPendingNasReopenOnSwitch) {
+                    cancelHomeOpenOperation()
+                }
+                if (::homeContent.isInitialized) {
+                    homeContent.onHide()
+                }
+                sidePanelController.dismissSidePanelsImmediately()
+                syncScrimAccessibility()
+            }
             MainPage.NAS -> {
                 invalidateNasInteractions()
                 cancelNasDirectoryRequest()
@@ -2342,6 +2570,7 @@ class MainActivity : AppCompatActivity() {
                 directoryRefreshController.cancelPendingDirectoryPresentation()
                 privacyPullDownLayout.cancelPull()
                 sidePanelController.dismissSidePanelsImmediately()
+                syncScrimAccessibility()
                 dismissBrowserItemMenu()
                 dismissOrganizeUi()
                 dismissBrowserOperationDialogs()
@@ -2351,6 +2580,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (safePrivacyDrawScheduled) {
+            cancelSafePrivacyDrawListener()
+        }
         val generation = ++sourceTransitionGeneration
         listView.animate().cancel()
         nasEmptyState.animate().cancel()
@@ -2362,10 +2594,15 @@ class MainActivity : AppCompatActivity() {
         nasEmptyState.visibility = if (previousPage == MainPage.NAS) View.VISIBLE else View.GONE
 
         selectedPage = targetPage
+        applySelectedPageChrome(targetPage)
         when (targetPage) {
             MainPage.HOME -> {
                 updateSourcePathDisplay()
                 completeSafePrivacyDrawIfReplacing()
+                if (isActivityResumed && !isFinishing && !isDestroyed && ::homeContent.isInitialized) {
+                    lastHomeKnownStoragePermission = Environment.isExternalStorageManager()
+                    homeContent.onShow()
+                }
             }
             MainPage.NAS -> {
                 updateSourcePathDisplay()
@@ -2470,35 +2707,82 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshNasFeatureAvailability() {
         val enabled = NasShareStore.isNasEnabled(this)
-        sourceSwitchDock.visibility = if (enabled) View.VISIBLE else View.GONE
+        sourceSwitchDock.visibility = View.VISIBLE
+        sourceNasButton.visibility = if (enabled) View.VISIBLE else View.GONE
 
         if (!enabled) {
             invalidateNasInteractions()
             if (isNasSourceSelected) {
-                selectFileSource(MainPage.LOCAL)
+                selectFileSource(MainPage.HOME)
             }
+        }
+        updateSourceSwitchAppearance(selectedPage, animate = false)
+    }
+
+    private fun applySelectedPageChrome(targetPage: MainPage) {
+        val showBrowser = targetPage != MainPage.HOME
+        val browserVisibility = if (showBrowser) View.VISIBLE else View.GONE
+        linearLayoutPath.visibility = browserVisibility
+        linearLayoutTool.visibility = browserVisibility
+        fileListPanel.visibility = browserVisibility
+        homeContentRoot.visibility = if (showBrowser) View.GONE else View.VISIBLE
+    }
+
+    private fun syncScrimAccessibility() {
+        if (!::sourceSwitchDock.isInitialized || !::readingHistoryScrim.isInitialized) return
+        sourceSwitchDock.importantForAccessibility =
+            if (readingHistoryScrim.visibility == View.VISIBLE) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
+    }
+
+    private fun sourceSwitchButtonFor(targetPage: MainPage): View = when (targetPage) {
+        MainPage.NAS -> if (sourceNasButton.visibility == View.VISIBLE) sourceNasButton else sourceHomeButton
+        MainPage.HOME -> sourceHomeButton
+        MainPage.LOCAL -> sourceLocalButton
+    }
+
+    private fun syncSourceSwitchTrackWidth() {
+        if (!::sourceSwitchTrack.isInitialized || !::sourceSwitchDock.isInitialized) return
+        val visibleCount = if (sourceNasButton.visibility == View.VISIBLE) 3 else 2
+        val segmentWidthPx = resources.getDimensionPixelSize(R.dimen.file_source_switch_segment_width)
+        val paddingPx = (sourceSwitchTrack.paddingStart + sourceSwitchTrack.paddingEnd)
+            .takeIf { it > 0 }
+            ?: (resources.getDimensionPixelSize(R.dimen.space_xs) * 2)
+        val idealWidthPx = visibleCount * segmentWidthPx + paddingPx
+        val dockAvailablePx = if (sourceSwitchDock.width > 0) {
+            (sourceSwitchDock.width - sourceSwitchDock.paddingStart - sourceSwitchDock.paddingEnd).coerceAtLeast(1)
+        } else {
+            idealWidthPx
+        }
+        val targetWidth = minOf(idealWidthPx, dockAvailablePx)
+        val params = sourceSwitchTrack.layoutParams
+        if (params.width != targetWidth) {
+            params.width = targetWidth
+            sourceSwitchTrack.layoutParams = params
+            sourceSwitchTrack.requestLayout()
         }
     }
 
-    private fun updateSourceSwitchAppearance(targetPage: MainPage, animate: Boolean = true) {
-        val isNas = targetPage == MainPage.NAS
-        val isLocal = targetPage == MainPage.LOCAL
-        val activeColor = getColor(R.color.comiclab_text_on_accent)
-        val inactiveColor = getColor(R.color.comiclab_text_secondary)
-        val nasColor = if (isNas) activeColor else inactiveColor
-        val localColor = if (isLocal) activeColor else inactiveColor
-        sourceNasLabel.setTextColor(nasColor)
-        sourceNasIcon.setColorFilter(nasColor)
-        sourceLocalLabel.setTextColor(localColor)
-        sourceLocalIcon.setColorFilter(localColor)
-        sourceNasButton.isSelected = isNas
-        sourceLocalButton.isSelected = isLocal
-
-        val targetTranslationX = if (isNas) 0f else resources.getDimension(
-            R.dimen.file_source_switch_segment_width
-        )
+    private fun alignSourceSwitchThumb(targetPage: MainPage, animate: Boolean) {
+        if (!::sourceSwitchThumb.isInitialized || !::sourceSwitchTrack.isInitialized) return
+        val selectedButton = sourceSwitchButtonFor(targetPage)
+        if (selectedButton.width <= 0 || sourceSwitchTrack.width <= 0) {
+            return
+        }
+        val targetThumbWidth = selectedButton.width
+        val thumbParams = sourceSwitchThumb.layoutParams
+        val widthChanged = thumbParams.width != targetThumbWidth
+        if (widthChanged) {
+            thumbParams.width = targetThumbWidth
+            sourceSwitchThumb.layoutParams = thumbParams
+        }
+        val targetTranslationX =
+            (sourceSwitchButtons.left + selectedButton.left - sourceSwitchThumb.left).toFloat()
         sourceSwitchThumb.animate().cancel()
-        if (animate) {
+        if (animate && !widthChanged && sourceSwitchTrack.isLaidOut) {
             sourceSwitchThumb.animate()
                 .translationX(targetTranslationX)
                 .setDuration(240L)
@@ -2507,6 +2791,33 @@ class MainActivity : AppCompatActivity() {
         } else {
             sourceSwitchThumb.translationX = targetTranslationX
         }
+    }
+
+    private fun updateSourceSwitchAppearance(targetPage: MainPage, animate: Boolean = true) {
+        val nasVisible = sourceNasButton.visibility == View.VISIBLE
+        val isNas = targetPage == MainPage.NAS && nasVisible
+        val isHome = targetPage == MainPage.HOME || (targetPage == MainPage.NAS && !nasVisible)
+        val isLocal = targetPage == MainPage.LOCAL
+        val activeColor = getColor(R.color.comiclab_text_on_accent)
+        val inactiveColor = getColor(R.color.comiclab_text_secondary)
+        val nasColor = if (isNas) activeColor else inactiveColor
+        val homeColor = if (isHome) activeColor else inactiveColor
+        val localColor = if (isLocal) activeColor else inactiveColor
+        sourceNasLabel.setTextColor(nasColor)
+        sourceNasIcon.setColorFilter(nasColor)
+        sourceHomeLabel.setTextColor(homeColor)
+        sourceHomeIcon.setColorFilter(homeColor)
+        sourceLocalLabel.setTextColor(localColor)
+        sourceLocalIcon.setColorFilter(localColor)
+        sourceNasButton.isSelected = isNas
+        sourceHomeButton.isSelected = isHome
+        sourceLocalButton.isSelected = isLocal
+        sourceNasButton.contentDescription = getString(R.string.source_nas)
+        sourceHomeButton.contentDescription = getString(R.string.source_home)
+        sourceLocalButton.contentDescription = getString(R.string.source_local)
+
+        syncSourceSwitchTrackWidth()
+        alignSourceSwitchThumb(targetPage, animate)
     }
 
     private fun updateSourcePathDisplay() {
@@ -4612,6 +4923,492 @@ class MainActivity : AppCompatActivity() {
                 drawables[2],
                 drawables[3]
             )
+        }
+    }
+
+    private fun cancelHomeOpenOperation() {
+        val current = activeHomeOpen ?: return
+        activeHomeOpen = null
+        current.cancelled.set(true)
+        current.future?.cancel(false)
+    }
+
+    private fun openAllHistoryFromHome(ordinaryItems: List<ReadingHistoryStore.Item>) {
+        sidePanelController.showReadingHistoryPanel(
+            ordinaryOnly = true,
+            ordinaryItems = ordinaryItems,
+            isSourceValid = {
+                selectedPage == MainPage.HOME && isActivityResumed && !isFinishing && !isDestroyed
+            },
+            onOrdinaryItemClick = { item ->
+                val target = captureOrdinaryBookTarget(this, item.file)
+                if (target == null) {
+                    showMessage(R.string.home_item_removed_retry)
+                    homeContent.requestRefresh()
+                } else {
+                    openHomeBook(target, HomeBookAction.HISTORY_RESUME)
+                }
+            },
+            onOrdinaryJumpToPath = { item ->
+                val target = captureOrdinaryBookTarget(this, item.file)
+                if (target == null) {
+                    showMessage(R.string.home_item_removed_retry)
+                    homeContent.requestRefresh()
+                } else {
+                    locateHomeBook(target)
+                }
+            },
+            onOrdinaryDataChanged = {
+                if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
+                    homeContent.requestRefresh()
+                }
+                readingHistoryScrim.post(::syncScrimAccessibility)
+            },
+            isOrdinaryProgressAvailable = { file ->
+                !NasCachedArchiveStore.isMissingCacheFile(this, file)
+            }
+        )
+        syncScrimAccessibility()
+    }
+
+    private fun openAllFavoritesFromHome(ordinaryItems: List<FavoriteComicStore.Item>) {
+        sidePanelController.showFavoriteComicsPanel(
+            ordinaryOnly = true,
+            ordinaryItems = ordinaryItems,
+            isSourceValid = {
+                selectedPage == MainPage.HOME && isActivityResumed && !isFinishing && !isDestroyed
+            },
+            onOrdinaryItemClick = { item ->
+                val target = captureOrdinaryBookTarget(this, item.file)
+                if (target == null) {
+                    showMessage(R.string.home_item_removed_retry)
+                    homeContent.requestRefresh()
+                } else {
+                    openHomeBook(target, HomeBookAction.FAVORITE_OPEN)
+                }
+            },
+            onOrdinaryJumpToPath = { item ->
+                val target = captureOrdinaryBookTarget(this, item.file)
+                if (target == null) {
+                    showMessage(R.string.home_item_removed_retry)
+                    homeContent.requestRefresh()
+                } else {
+                    locateHomeBook(target)
+                }
+            },
+            onOrdinaryDataChanged = {
+                if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
+                    homeContent.requestRefresh()
+                }
+                readingHistoryScrim.post(::syncScrimAccessibility)
+            },
+            isOrdinaryProgressAvailable = { file ->
+                !NasCachedArchiveStore.isMissingCacheFile(this, file)
+            }
+        )
+        syncScrimAccessibility()
+    }
+
+    private fun openAllPathsFromHome(ordinaryItems: List<FavoritePathStore.Item>) {
+        sidePanelController.showFavoritePathsPanel(
+            ordinaryOnly = true,
+            ordinaryItems = ordinaryItems,
+            isSourceValid = {
+                selectedPage == MainPage.HOME && isActivityResumed && !isFinishing && !isDestroyed
+            },
+            onOrdinaryItemClick = { item ->
+                val target = captureOrdinaryDirectoryTarget(this, item.directory)
+                if (target == null) {
+                    showMessage(R.string.home_item_removed_retry)
+                    homeContent.requestRefresh()
+                } else {
+                    openFavoritePathFromHome(target)
+                }
+            },
+            onOrdinaryDataChanged = {
+                if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
+                    homeContent.requestRefresh()
+                }
+                readingHistoryScrim.post(::syncScrimAccessibility)
+            }
+        )
+        syncScrimAccessibility()
+    }
+
+    private fun openFavoritePathFromHome(target: PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget) {
+        if (selectedPage != MainPage.HOME || !isActivityResumed || isFinishing || isDestroyed) return
+        if (!Environment.isExternalStorageManager() ||
+            !PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(this, target)
+        ) {
+            showMessage(R.string.home_item_removed_retry)
+            if (::homeContent.isInitialized) {
+                homeContent.requestRefresh()
+            }
+            return
+        }
+        cancelHomeOpenOperation()
+        if (::homeContent.isInitialized) {
+            homeContent.onHide()
+        }
+        sidePanelController.dismissSidePanelsImmediately()
+        syncScrimAccessibility()
+        if (safePrivacyDrawScheduled) {
+            cancelSafePrivacyDrawListener()
+        }
+        listView.animate().cancel()
+        nasEmptyState.animate().cancel()
+        sourceTransitionGeneration++
+        listView.translationX = 0f
+        listView.alpha = 1f
+        nasEmptyState.translationX = 0f
+        nasEmptyState.alpha = 1f
+        selectedPage = MainPage.LOCAL
+        applySelectedPageChrome(MainPage.LOCAL)
+        listView.visibility = View.VISIBLE
+        nasEmptyState.visibility = View.GONE
+        updateSourceSwitchAppearance(MainPage.LOCAL, animate = false)
+        browserInitialized = true
+        pendingNormalReturnPath = null
+        localDirectoryInvalidatedWhileHidden = false
+        setCurrentPath(target.directory.absolutePath)
+        updateSourcePathDisplay()
+        updateFileTransferToolbar()
+        loadCurrentDirectory(scrollStateToRestore = directoryScrollStateCache.get(currentPath))
+        if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser && !safePrivacyDrawScheduled) {
+            scheduleSafePrivacyDraw()
+        }
+    }
+
+    private fun locateHomeBook(target: PrivacyAccessGuard.OrdinaryBookRemovalTarget) {
+        if (selectedPage != MainPage.HOME || !isActivityResumed || isFinishing || isDestroyed) return
+        if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(this, target)) {
+            showMessage(R.string.home_item_removed_retry)
+            if (::homeContent.isInitialized) {
+                homeContent.requestRefresh()
+            }
+            return
+        }
+        if (NasCachedArchiveStore.isCacheFile(this, target.file)) {
+            cancelHomeOpenOperation()
+            reopenNasArchive(target.file, openArchive = false)
+            return
+        }
+        if (!Environment.isExternalStorageManager() || !openDirectoryContainingTarget(target.file.absolutePath)) {
+            showMessage(R.string.home_item_removed_retry)
+            if (::homeContent.isInitialized) {
+                homeContent.requestRefresh()
+            }
+        }
+    }
+
+    private fun openHomeBook(
+        target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
+        action: HomeBookAction
+    ) {
+        if (action == HomeBookAction.LOCATE) {
+            locateHomeBook(target)
+            return
+        }
+        if (selectedPage != MainPage.HOME ||
+            !isActivityResumed ||
+            isFinishing ||
+            isDestroyed ||
+            replacingPrivateBrowser ||
+            pendingFileTransfer != null ||
+            isFileTransferInProgress ||
+            nasCacheManagementInProgress ||
+            nasDownloadInProgress ||
+            activeHomeOpen != null
+        ) {
+            return
+        }
+
+        val op = HomeOpenOperation(
+            generation = ++homeOpenGeneration,
+            epoch = PrivacySessionManager.sessionEpoch,
+            target = target,
+            action = action
+        )
+        activeHomeOpen = op
+
+        if (target is PrivacyAccessGuard.OrdinaryBookRemovalTarget.MissingNasCache) {
+            if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(this, target)) {
+                activeHomeOpen = null
+                showMessage(R.string.home_item_removed_retry)
+                if (::homeContent.isInitialized) {
+                    homeContent.requestRefresh()
+                }
+                return
+            }
+            val source = NasCachedArchiveStore.source(this, target.file)
+            if (source == null) {
+                activeHomeOpen = null
+                showMessage(R.string.nas_cache_source_unknown)
+                return
+            }
+            val profile = runCatching { NasShareStore.load(this).firstOrNull(source::matches) }.getOrNull()
+            if (profile == null || !NasShareStore.isNasEnabled(this)) {
+                activeHomeOpen = null
+                showMessage(R.string.nas_cache_share_unavailable)
+                return
+            }
+            activeHomeOpen = null
+            reopenNasArchive(
+                file = target.file,
+                openArchive = true,
+                openOptions = NasReopenOptions(
+                    origin = NasOpenOrigin.HOME,
+                    purpose = if (action == HomeBookAction.FAVORITE_OPEN) {
+                        NasOpenPurpose.HOME_FAVORITE_OPEN
+                    } else {
+                        NasOpenPurpose.HOME_HISTORY_OPEN
+                    },
+                    onHomeReady = { prepared ->
+                        completeHomeNasReopen(action, op.epoch, target.file, prepared)
+                    }
+                )
+            )
+            return
+        }
+
+        val regularTarget = target as PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile
+        val appContext = applicationContext
+        try {
+            op.future = nasCacheExecutor.submit {
+                val outcome = prepareRegularHomeOpenInBackground(appContext, op, regularTarget)
+                    ?: return@submit
+                if (op.cancelled.get()) return@submit
+                runOnUiThread {
+                    finishHomeOpenOnMain(op, outcome)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            if (activeHomeOpen === op) {
+                activeHomeOpen = null
+            }
+        }
+    }
+
+    private fun prepareRegularHomeOpenInBackground(
+        appContext: android.content.Context,
+        op: HomeOpenOperation,
+        target: PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile
+    ): HomeOpenOutcome? {
+        if (op.cancelled.get()) return null
+        val resolved = PrivacyAccessGuard.resolveOrdinaryBook(appContext, target.file)
+        if (resolved == null ||
+            resolved.canonicalTarget != target.canonicalTarget ||
+            !target.file.isFile ||
+            !ReaderFileDetector.isSupported(target.file)
+        ) {
+            return HomeOpenOutcome.ItemChangedOrMissing
+        }
+        val initialReadVersion = ComicLabProgressFileVersion.read(target.file)
+        if (initialReadVersion != target.fileVersion) {
+            return HomeOpenOutcome.ItemChangedOrMissing
+        }
+
+        var finalVersion = target.fileVersion
+        if (resolved.domain == PrivacyAccessGuard.OrdinaryBookDomain.NAS_CACHE) {
+            when (
+                val repair = NasCachedArchiveStore.reconcileOfflineTimestampForReading(
+                    context = appContext,
+                    file = target.file,
+                    expectedCanonicalTarget = target.canonicalTarget,
+                    expectedVersion = target.fileVersion,
+                    isActive = { !op.cancelled.get() }
+                )
+            ) {
+                is NasCachedArchiveStore.OfflineTimestampResult.Ready -> {
+                    finalVersion = repair.version
+                }
+                NasCachedArchiveStore.OfflineTimestampResult.Cancelled -> return null
+                NasCachedArchiveStore.OfflineTimestampResult.VersionChangedOrUnavailable -> {
+                    return HomeOpenOutcome.ItemChangedOrMissing
+                }
+                is NasCachedArchiveStore.OfflineTimestampResult.Failed -> {
+                    return HomeOpenOutcome.Failed
+                }
+            }
+        }
+
+        if (op.cancelled.get()) return null
+        val directRead = when (op.action) {
+            HomeBookAction.PREVIEW -> false
+            HomeBookAction.HISTORY_RESUME -> true
+            HomeBookAction.FAVORITE_OPEN -> try {
+                if (ReaderFileDetector.isEbook(target.file)) {
+                    EbookProgressStore.load(appContext, target.file) != null
+                } else {
+                    ReaderProgressStore.hasSavedReadingProgress(appContext, target.file)
+                }
+            } catch (_: Exception) {
+                return HomeOpenOutcome.Failed
+            }
+            HomeBookAction.LOCATE -> return null
+        }
+        if (op.cancelled.get()) return null
+        return HomeOpenOutcome.Ready(directRead = directRead, finalVersion = finalVersion)
+    }
+
+    private fun finishHomeOpenOnMain(op: HomeOpenOperation, outcome: HomeOpenOutcome) {
+        if (activeHomeOpen !== op || op.cancelled.get() || isFinishing || isDestroyed) {
+            return
+        }
+        if (!isActivityResumed || selectedPage != MainPage.HOME || op.epoch != PrivacySessionManager.sessionEpoch) {
+            activeHomeOpen = null
+            return
+        }
+        when (outcome) {
+            HomeOpenOutcome.ItemChangedOrMissing -> {
+                activeHomeOpen = null
+                showMessage(R.string.home_item_removed_retry)
+                if (::homeContent.isInitialized) {
+                    homeContent.requestRefresh()
+                }
+            }
+            HomeOpenOutcome.Failed -> {
+                activeHomeOpen = null
+                showMessage(R.string.home_remove_failed)
+            }
+            is HomeOpenOutcome.Ready -> {
+                val regularTarget = op.target as? PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile
+                val resolved = regularTarget?.let { PrivacyAccessGuard.resolveOrdinaryBook(this, it.file) }
+                val valid = regularTarget != null &&
+                    resolved != null &&
+                    resolved.canonicalTarget == regularTarget.canonicalTarget &&
+                    regularTarget.file.isFile &&
+                    ReaderFileDetector.isSupported(regularTarget.file) &&
+                    ComicLabProgressFileVersion.read(regularTarget.file) == outcome.finalVersion
+                if (!valid) {
+                    activeHomeOpen = null
+                    showMessage(R.string.home_item_removed_retry)
+                    if (::homeContent.isInitialized) {
+                        homeContent.requestRefresh()
+                    }
+                    return
+                }
+                if (launchHomePreviewOrDirect(checkNotNull(regularTarget).file, outcome.directRead)) {
+                    op.launched = true
+                } else {
+                    activeHomeOpen = null
+                }
+            }
+        }
+    }
+
+    private fun completeHomeNasReopen(
+        action: HomeBookAction,
+        expectedEpoch: Long,
+        expectedMissingCacheFile: File,
+        prepared: NasPreparedOpenResult
+    ) {
+        if (isFinishing || isDestroyed || !isActivityResumed || expectedEpoch != PrivacySessionManager.sessionEpoch) {
+            return
+        }
+        if (selectedPage != MainPage.HOME) {
+            selectFileSource(MainPage.HOME)
+        }
+        if (selectedPage != MainPage.HOME ||
+            PrivacyAccessGuard.resolveOrdinaryBook(this, prepared.file) == null ||
+            !prepared.file.isFile
+        ) {
+            showMessage(R.string.home_item_removed_retry)
+            if (::homeContent.isInitialized) {
+                homeContent.requestRefresh()
+            }
+            return
+        }
+        val isNewVersion = prepared.file.absoluteFile != expectedMissingCacheFile.absoluteFile
+        val directRead = when {
+            isNewVersion -> false
+            action == HomeBookAction.PREVIEW -> false
+            action == HomeBookAction.HISTORY_RESUME -> true
+            action == HomeBookAction.FAVORITE_OPEN -> prepared.hasSavedProgress
+            else -> false
+        }
+        val target = captureOrdinaryBookTarget(this, prepared.file) ?: run {
+            showMessage(R.string.home_item_removed_retry)
+            if (::homeContent.isInitialized) {
+                homeContent.requestRefresh()
+            }
+            return
+        }
+        if (launchHomePreviewOrDirect(prepared.file, directRead)) {
+            activeHomeOpen = HomeOpenOperation(
+                generation = ++homeOpenGeneration,
+                epoch = expectedEpoch,
+                target = target,
+                action = action,
+                launched = true
+            )
+        }
+    }
+
+    private fun launchHomePreviewOrDirect(file: File, directRead: Boolean): Boolean {
+        if (PrivacyAccessGuard.resolveOrdinaryBook(this, file) == null || !file.isFile) {
+            showMessage(R.string.home_item_removed_retry)
+            if (::homeContent.isInitialized) {
+                homeContent.requestRefresh()
+            }
+            return false
+        }
+        val intent = if (!directRead) {
+            when (ReaderFileDetector.typeOf(file)) {
+                ReaderFileType.MOBI,
+                ReaderFileType.EPUB,
+                ReaderFileType.TXT -> Intent(this, EbookPreviewActivity::class.java).apply {
+                    putExtra(EbookPreviewActivity.EXTRA_BOOK_PATH, file.absolutePath)
+                }
+
+                ReaderFileType.IMAGE_ARCHIVE,
+                ReaderFileType.PDF -> Intent(this, MangaPreviewActivity::class.java).apply {
+                    putExtra(MangaPreviewActivity.EXTRA_ARCHIVE_PATH, file.absolutePath)
+                }
+
+                null -> {
+                    showMessage(R.string.unsupported_archive_format)
+                    return false
+                }
+            }
+        } else {
+            when (ReaderFileDetector.typeOf(file)) {
+                ReaderFileType.IMAGE_ARCHIVE -> Intent(this, MangaReaderPrepareActivity::class.java).apply {
+                    putExtra(MangaReaderActivity.EXTRA_ARCHIVE_PATH, file.absolutePath)
+                    putExtra(MangaReaderActivity.EXTRA_START_FROM_BEGINNING, false)
+                }
+
+                ReaderFileType.PDF -> Intent(this, MangaReaderActivity::class.java).apply {
+                    putExtra(MangaReaderActivity.EXTRA_ARCHIVE_PATH, file.absolutePath)
+                    putExtra(MangaReaderActivity.EXTRA_START_FROM_BEGINNING, false)
+                }
+
+                ReaderFileType.MOBI,
+                ReaderFileType.EPUB,
+                ReaderFileType.TXT -> Intent(this, EbookReaderActivity::class.java).apply {
+                    putExtra(EbookReaderActivity.EXTRA_BOOK_PATH, file.absolutePath)
+                    putExtra(EbookReaderActivity.EXTRA_START_FROM_BEGINNING, false)
+                }
+
+                null -> {
+                    showMessage(R.string.unsupported_archive_format)
+                    return false
+                }
+            }
+        }
+        if (!ReaderSourcePrivacy.authorizeLaunch(this, intent, file)) {
+            showMessage(R.string.home_item_removed_retry)
+            if (::homeContent.isInitialized) {
+                homeContent.requestRefresh()
+            }
+            return false
+        }
+        return try {
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            showMessage(R.string.home_remove_failed)
+            false
         }
     }
 
