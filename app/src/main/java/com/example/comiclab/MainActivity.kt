@@ -47,6 +47,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.doOnPreDraw
 import com.example.comiclab.core.store.FavoriteComicStore
 import com.example.comiclab.core.store.FavoritePathStore
@@ -243,7 +244,7 @@ class MainActivity : AppCompatActivity() {
     private val directoryRefreshController = DirectoryRefreshController(
         activity = this,
         listViewOrNull = { if (::listView.isInitialized) listView else null },
-        pathInputProvider = { if (isNasSourceSelected) nasPathStateSink else etPath },
+        pathInputProvider = { etPath },
         fileItems = fileItems,
         fileListAdapterProvider = { fileListAdapter },
         directoryBrowserController = directoryBrowserController,
@@ -252,12 +253,23 @@ class MainActivity : AppCompatActivity() {
         currentPathProvider = { currentPath },
         applyResolvedPath = ::applyCurrentPath,
         notifyListChanged = { notifyListChanged() },
-        onDirectoryDisplayed = { path -> onDirectoryDisplayed(path) }
+        onDirectoryDisplayed = { path -> onDirectoryDisplayed(path) },
+        isLocalPageActive = { isLocalPageSelected }
     )
+    internal enum class MainPage {
+        HOME,
+        LOCAL,
+        NAS
+    }
     private var privacyBrowserActive = false
     private var replacingPrivateBrowser = false
     private var privacyBrowserPresentation = 0L
     private var waitingForSafePrivacyDraw = false
+    private var safePrivacyDrawScheduled = false
+    private var safePrivacyDrawListener: OneShotPreDrawListener? = null
+    private var isActivityResumed = false
+    private var pendingNormalReturnPath: String? = null
+    private var localDirectoryInvalidatedWhileHidden = false
     private var privacyAuthVisible = false
     private val privacyAuth by lazy {
         PrivacyAuthDialogController(this) { visible ->
@@ -276,7 +288,13 @@ class MainActivity : AppCompatActivity() {
     private var browserInitialized = false
     private var skipNextResumeDirectoryReload = false
     private var pendingCenterTargetPath: String? = null
-    private var isNasSourceSelected = false
+    private var pendingCenterTargetPrivacyEpoch: Long? = null
+    @Volatile
+    private var selectedPage: MainPage = MainPage.LOCAL
+    private val isLocalPageSelected: Boolean
+        get() = selectedPage == MainPage.LOCAL
+    private val isNasSourceSelected: Boolean
+        get() = selectedPage == MainPage.NAS
     private var sourceTransitionGeneration = 0
     private var pendingLocalDownloadDirectory: File? = null
     private var currentPath = STORAGE_ROOT_PATH
@@ -497,7 +515,6 @@ class MainActivity : AppCompatActivity() {
         sourceLocalIcon = findViewById(R.id.ivSourceLocalIcon)
         sourceNasLabel = findViewById(R.id.tvSourceNasLabel)
         sourceLocalLabel = findViewById(R.id.tvSourceLocalLabel)
-        restorePendingFileTransfer(savedInstanceState)
 
         fileListAdapter = FileListAdapter(
             context = this,
@@ -535,8 +552,8 @@ class MainActivity : AppCompatActivity() {
             }
             clearNasListTouchState(view)
         }
-        sourceNasButton.setOnClickListener { selectFileSource(isNas = true) }
-        sourceLocalButton.setOnClickListener { selectFileSource(isNas = false) }
+        sourceNasButton.setOnClickListener { selectFileSource(MainPage.NAS) }
+        sourceLocalButton.setOnClickListener { selectFileSource(MainPage.LOCAL) }
         btnNasManageShares.setOnClickListener { openNasShareSettings() }
         btnNasSwitchShare.setOnClickListener {
             showNasProfilePicker(availableNasProfiles)
@@ -554,9 +571,6 @@ class MainActivity : AppCompatActivity() {
                 explicitRetryActionGeneration = activeGeneration
             )
         }
-        updateNasCacheSummary()
-        updateSourceSwitchAppearance(isNas = false, animate = false)
-        refreshNasFeatureAvailability()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 handleSystemBack()
@@ -603,6 +617,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnReadingHistory.setOnClickListener {
+            if (!isLocalPageSelected) return@setOnClickListener
             sidePanelController.showReadingHistoryPanel()
         }
 
@@ -611,23 +626,28 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnFavoriteComics.setOnClickListener {
+            if (!isLocalPageSelected) return@setOnClickListener
             sidePanelController.showFavoriteComicsPanel()
         }
 
         btnFavoritePaths.setOnClickListener {
+            if (!isLocalPageSelected) return@setOnClickListener
             sidePanelController.showFavoritePathsPanel()
         }
 
         btnSort.setOnClickListener {
+            if (!isLocalPageSelected) return@setOnClickListener
             sortAndSearchController.showSortDialog()
         }
 
         btnClassify.setOnClickListener {
+            if (!isLocalPageSelected) return@setOnClickListener
             showClassifyMenu()
         }
 
         btnSearch.setOnClickListener {
-            if (!replacingPrivateBrowser) sortAndSearchController.openSearch()
+            if (!isLocalPageSelected || replacingPrivateBrowser) return@setOnClickListener
+            sortAndSearchController.openSearch()
         }
 
         etPath.setOnLongClickListener {
@@ -645,7 +665,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@setOnLongClickListener true
             }
-            if (currentPath == PRIVACY_VIRTUAL_ROOT_PATH || replacingPrivateBrowser) return@setOnLongClickListener true
+            if (!isLocalPageSelected || currentPath == PRIVACY_VIRTUAL_ROOT_PATH || replacingPrivateBrowser) {
+                return@setOnLongClickListener true
+            }
             copyToClipboard(
                 label = getString(R.string.path_placeholder),
                 text = currentPath,
@@ -695,7 +717,6 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
-        pendingCenterTargetPath = intent.getStringExtra(EXTRA_CENTER_TARGET_PATH)
         val restoredScrollState = savedInstanceState?.readFileListScrollState()
         directoryScrollStateCache.restore(
             savedInstanceState?.readFileListScrollStates().orEmpty().mapNotNull(::normalScrollState)
@@ -706,21 +727,48 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { if (!isFinishing && !isDestroyed) onPrivacyMarksChanged() }
         }
         FileTransferWorkflowController.addDetachedNormalPasteListener(detachedNormalPasteListener)
-        if (!showStoragePermissionNoticeIfNeeded()) {
-            initializeBrowserIfPermitted(restoredScrollState)
-            skipNextResumeDirectoryReload = true
-        }
+        commitInitialPageOnCreate(savedInstanceState, restoredScrollState)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        pendingCenterTargetPath = intent.getStringExtra(EXTRA_CENTER_TARGET_PATH)
-        if (!pendingCenterTargetPath.isNullOrBlank() &&
-            Environment.isExternalStorageManager()
-        ) {
-            sidePanelController.dismissSidePanels()
-            initializeBrowserIfPermitted()
+        setIntent(Intent(intent).also(::clearCenterTargetExtras))
+        val hasCenterExtra = intent.hasExtra(EXTRA_CENTER_TARGET_PATH)
+        if (!hasCenterExtra && !intent.hasExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH)) {
+            return
+        }
+        val incomingTarget = intent.getStringExtra(EXTRA_CENTER_TARGET_PATH)
+        val hasEpoch = intent.hasExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH)
+        val incomingEpoch = if (hasEpoch) {
+            intent.getLongExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH, Long.MIN_VALUE)
+        } else {
+            null
+        }
+        if (incomingTarget.isNullOrBlank()) {
+            clearPendingCenterTarget()
+            return
+        }
+        if (!Environment.isExternalStorageManager()) {
+            if (incomingEpoch == null &&
+                PrivacyAccessGuard.resolveLocalPathInMode(this, File(incomingTarget), false) != null
+            ) {
+                pendingCenterTargetPath = incomingTarget
+                pendingCenterTargetPrivacyEpoch = null
+                if (!isLocalPageSelected) {
+                    selectFileSource(MainPage.LOCAL)
+                } else if (!browserInitialized) {
+                    initializeBrowserIfPermitted()
+                    skipNextResumeDirectoryReload = true
+                }
+            } else {
+                clearPendingCenterTarget()
+            }
+            return
+        }
+        pendingCenterTargetPath = incomingTarget
+        pendingCenterTargetPrivacyEpoch = incomingEpoch
+        sidePanelController.dismissSidePanels()
+        if (openPendingCenteredTargetIfPresent()) {
             skipNextResumeDirectoryReload = true
         }
     }
@@ -732,29 +780,48 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         nasActivityForeground = true
         if (privacyBrowserActive && !Environment.isExternalStorageManager()) PrivacySessionManager.lock()
         val restorePath = PrivacySessionManager.consumePendingNormalRestorePath()
         if (restorePath != null) {
-            openNormalDirectoryAfterPrivacy(restorePath)
-            skipNextResumeDirectoryReload = true
+            if (isLocalPageSelected) {
+                openNormalDirectoryAfterPrivacy(restorePath)
+                skipNextResumeDirectoryReload = true
+            } else {
+                pendingNormalReturnPath = restorePath
+            }
         }
         showInterruptedExportNotice()
         updateIncognitoModeButton()
-        val scrollStateToRestore = captureFileListScrollState()
+        val generationBeforeNasRefresh = directoryLoadGeneration.get()
         refreshNasFeatureAvailability()
-        updateNasCacheSummary()
+        if (directoryLoadGeneration.get() != generationBeforeNasRefresh && isLocalPageSelected) {
+            skipNextResumeDirectoryReload = true
+        }
         clearFileListTouchState()
-        if (isNasSourceSelected) {
-            updateNasEmptyState()
+        if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser && !safePrivacyDrawScheduled) {
+            scheduleSafePrivacyDraw()
+            window.decorView.invalidate()
         }
-        if (skipNextResumeDirectoryReload) {
-            skipNextResumeDirectoryReload = false
-            return
-        }
-
-        if (prefs.getBoolean(KEY_STORAGE_PERMISSION_PROMPTED, false)) {
-            initializeBrowserIfPermitted(scrollStateToRestore)
+        when (selectedPage) {
+            MainPage.HOME -> {
+                skipNextResumeDirectoryReload = false
+            }
+            MainPage.NAS -> {
+                skipNextResumeDirectoryReload = false
+                updateNasCacheSummary()
+                updateNasEmptyState()
+            }
+            MainPage.LOCAL -> {
+                if (skipNextResumeDirectoryReload) {
+                    skipNextResumeDirectoryReload = false
+                    return
+                }
+                if (prefs.getBoolean(KEY_STORAGE_PERMISSION_PROMPTED, false)) {
+                    initializeBrowserIfPermitted(captureFileListScrollState() ?: directoryScrollStateCache.get(currentPath))
+                }
+            }
         }
     }
 
@@ -781,6 +848,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        isActivityResumed = false
+        if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser) {
+            cancelSafePrivacyDrawListener()
+        }
         sidePanelController.dismissSidePanels()
         clearFileListTouchState()
         saveCurrentPath()
@@ -795,9 +866,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        if (!privacyBrowserActive && !replacingPrivateBrowser) captureFileListScrollState()?.let(::normalScrollState)?.let { scrollState ->
-            directoryScrollStateCache.save(scrollState)
-            scrollState.writeTo(outState)
+        outState.putString(KEY_SELECTED_PAGE, selectedPage.name)
+        if (!Environment.isExternalStorageManager() && pendingCenterTargetPrivacyEpoch == null) {
+            pendingCenterTargetPath?.takeIf { path ->
+                path.isNotBlank() && PrivacyAccessGuard.resolveLocalPathInMode(this, File(path), false) != null
+            }?.let { ordinaryPendingPath ->
+                outState.putString(KEY_PENDING_CENTER_TARGET_PATH, ordinaryPendingPath)
+            }
+        }
+        if (isLocalPageSelected && browserInitialized && !privacyBrowserActive && !replacingPrivateBrowser) {
+            captureFileListScrollState()?.let(::normalScrollState)?.let { scrollState ->
+                directoryScrollStateCache.save(scrollState)
+                scrollState.writeTo(outState)
+            }
         }
         outState.putParcelableArrayList(
             KEY_FILE_LIST_SCROLL_STATES,
@@ -815,6 +896,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelSafePrivacyDrawListener()
         privacyMarkExecutor.shutdownNow()
         FileTransferWorkflowController.removeDetachedNormalPasteListener(detachedNormalPasteListener)
         PrivacySessionManager.removeListener(privacyLockListener)
@@ -946,15 +1028,120 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
+    private fun clearCenterTargetExtras(targetIntent: Intent?) {
+        targetIntent?.removeExtra(EXTRA_CENTER_TARGET_PATH)
+        targetIntent?.removeExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH)
+    }
+
+    private fun clearPendingCenterTarget() {
+        pendingCenterTargetPath = null
+        pendingCenterTargetPrivacyEpoch = null
+    }
+
+    private fun commitInitialPageOnCreate(
+        savedInstanceState: Bundle?,
+        restoredScrollState: FileListScrollState?
+    ) {
+        val hasPermission = Environment.isExternalStorageManager()
+        val nasEnabled = NasShareStore.isNasEnabled(this)
+        if (hasPermission) {
+            restorePendingFileTransfer(savedInstanceState)
+        }
+        val rawPath: String?
+        val rawEpoch: Long?
+        if (savedInstanceState == null) {
+            rawPath = intent.getStringExtra(EXTRA_CENTER_TARGET_PATH)
+            rawEpoch = if (intent.hasExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH)) {
+                intent.getLongExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH, Long.MIN_VALUE)
+            } else {
+                null
+            }
+        } else {
+            rawPath = savedInstanceState.getString(KEY_PENDING_CENTER_TARGET_PATH)
+            rawEpoch = null
+        }
+        clearCenterTargetExtras(intent)
+
+        val centerPrefersLocal = if (!rawPath.isNullOrBlank()) {
+            if (!hasPermission) {
+                if (rawEpoch == null &&
+                    PrivacyAccessGuard.resolveLocalPathInMode(this, File(rawPath), false) != null
+                ) {
+                    pendingCenterTargetPath = rawPath
+                    pendingCenterTargetPrivacyEpoch = null
+                    true
+                } else {
+                    clearPendingCenterTarget()
+                    false
+                }
+            } else {
+                val epochValid = rawEpoch == null || PrivacySessionManager.isCurrentSession(rawEpoch)
+                val validTarget = epochValid &&
+                    PrivacyAccessGuard.canAccessPath(this, rawPath) &&
+                    PrivacyAccessGuard.resolveLocalPath(File(rawPath)) != null
+                if (validTarget) {
+                    pendingCenterTargetPath = rawPath
+                    pendingCenterTargetPrivacyEpoch = rawEpoch
+                    true
+                } else {
+                    clearPendingCenterTarget()
+                    false
+                }
+            }
+        } else {
+            clearPendingCenterTarget()
+            false
+        }
+
+        val savedPage = savedInstanceState?.getString(KEY_SELECTED_PAGE)?.let { name ->
+            MainPage.entries.firstOrNull { it.name == name }
+        }
+        val validRestoredPage = when {
+            savedPage == MainPage.NAS && !nasEnabled -> null
+            savedPage == MainPage.HOME -> null
+            else -> savedPage
+        }
+        val initialPage = when {
+            centerPrefersLocal -> MainPage.LOCAL
+            pendingFileTransfer != null || PrivacySessionManager.isInPrivacySpace -> MainPage.LOCAL
+            validRestoredPage != null -> validRestoredPage
+            else -> MainPage.LOCAL
+        }
+
+        selectedPage = initialPage
+        sourceSwitchDock.visibility = if (nasEnabled) View.VISIBLE else View.GONE
+        updateSourceSwitchAppearance(initialPage, animate = false)
+        updateFileTransferToolbar()
+
+        when (initialPage) {
+            MainPage.NAS -> {
+                listView.visibility = View.GONE
+                nasEmptyState.visibility = View.VISIBLE
+                updateSourcePathDisplay()
+                updateNasCacheSummary()
+            }
+            MainPage.LOCAL, MainPage.HOME -> {
+                listView.visibility = View.VISIBLE
+                nasEmptyState.visibility = View.GONE
+                if (!showStoragePermissionNoticeIfNeeded()) {
+                    initializeBrowserIfPermitted(restoredScrollState)
+                    skipNextResumeDirectoryReload = true
+                }
+            }
+        }
+    }
+
     private fun initializeBrowserIfPermitted(scrollStateToRestore: FileListScrollState? = null) {
+        if (!isLocalPageSelected) return
         if (!Environment.isExternalStorageManager()) {
             etPath.setText(R.string.storage_permission_required)
             fileItems.clear()
             notifyListChanged()
+            completeSafePrivacyDrawIfReplacing()
             return
         }
 
-        if (!browserInitialized && PrivacySessionManager.isInPrivacySpace && !isNasSourceSelected) {
+        if (!browserInitialized && PrivacySessionManager.isInPrivacySpace && isLocalPageSelected) {
             showPrivacyBrowser()
         }
 
@@ -973,12 +1160,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openPendingCenteredTargetIfPresent(): Boolean {
-        val targetPath = pendingCenterTargetPath?.takeIf { it.isNotBlank() } ?: return false
-        pendingCenterTargetPath = null
-        if (intent.hasExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH) && !PrivacySessionManager.isCurrentSession(
-                intent.getLongExtra(EXTRA_CENTER_TARGET_PRIVACY_EPOCH, Long.MIN_VALUE)
-            )
-        ) return false
+        val targetPath = pendingCenterTargetPath?.takeIf { it.isNotBlank() } ?: run {
+            clearPendingCenterTarget()
+            clearCenterTargetExtras(intent)
+            return false
+        }
+        val expectedEpoch = pendingCenterTargetPrivacyEpoch
+        clearPendingCenterTarget()
+        clearCenterTargetExtras(intent)
+        if (expectedEpoch != null && !PrivacySessionManager.isCurrentSession(expectedEpoch)) {
+            return false
+        }
         if (!openDirectoryContainingTarget(targetPath)) return false
 
         invalidateNasInteractions()
@@ -996,23 +1188,51 @@ class MainActivity : AppCompatActivity() {
         val targetIsPrivate = PrivacyStore.isUnderPrivacyDirectory(this, target)
         val leftPrivacyBrowser = privacyBrowserActive && !targetIsPrivate
         if (leftPrivacyBrowser) PrivacySessionManager.exitPrivacySpace()
-        if (targetAbsolutePath == storageRoot.absolutePath) {
-            setCurrentPath(STORAGE_ROOT_PATH)
-            loadCurrentDirectory()
-            return true
-        }
 
         val parentDirectory = target.parentFile
             ?.takeIf { it.isDirectory }
             ?: target.takeIf { it.isDirectory }
             ?: storageRoot
-        val parentPath = when {
+        val targetCurrentPath = when {
+            targetAbsolutePath == storageRoot.absolutePath -> STORAGE_ROOT_PATH
             targetIsPrivate && !PrivacyStore.isUnderPrivacyDirectory(this, parentDirectory) -> PRIVACY_VIRTUAL_ROOT_PATH
             parentDirectory == storageRoot -> STORAGE_ROOT_PATH
             else -> parentDirectory.absolutePath
         }
-        setCurrentPath(parentPath)
-        loadCurrentDirectory(targetAbsolutePath, highlightTarget = targetIsPrivate)
+
+        if (!isLocalPageSelected) {
+            invalidateNasInteractions()
+            cancelNasDirectoryRequest()
+            pendingNormalReturnPath = null
+            localDirectoryInvalidatedWhileHidden = false
+            listView.animate().cancel()
+            nasEmptyState.animate().cancel()
+            sourceTransitionGeneration++
+            listView.translationX = 0f
+            listView.alpha = 1f
+            nasEmptyState.translationX = 0f
+            nasEmptyState.alpha = 1f
+            selectedPage = MainPage.LOCAL
+            listView.visibility = View.VISIBLE
+            nasEmptyState.visibility = View.GONE
+            updateSourceSwitchAppearance(MainPage.LOCAL, animate = false)
+        } else if (browserInitialized && !replacingPrivateBrowser) {
+            captureFileListScrollState()?.let { state ->
+                if (privacyBrowserActive) privacyScrollStateCache.save(state)
+                else normalScrollState(state)?.let(directoryScrollStateCache::save)
+            }
+        }
+
+        browserInitialized = true
+        applyCurrentPath(if (targetCurrentPath == PRIVACY_VIRTUAL_ROOT_PATH) targetCurrentPath else File(targetCurrentPath).absolutePath)
+        saveCurrentPath()
+        updateSourcePathDisplay()
+        updateFileTransferToolbar()
+        if (targetAbsolutePath == storageRoot.absolutePath) {
+            loadCurrentDirectory()
+        } else {
+            loadCurrentDirectory(targetAbsolutePath, highlightTarget = targetIsPrivate)
+        }
         return true
     }
 
@@ -1029,13 +1249,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun canUnlockPrivacyFromBrowser(): Boolean =
-        browserInitialized && !isNasSourceSelected && !privacyBrowserActive && !replacingPrivateBrowser &&
+        browserInitialized && isLocalPageSelected && !privacyBrowserActive && !replacingPrivateBrowser &&
             !PrivacySessionManager.isInPrivacySpace && pendingFileTransfer == null && !isFileTransferInProgress &&
             !nasDownloadInProgress && Environment.isExternalStorageManager() &&
             PrivacyStore.credentialState(this) != PrivacyStore.CredentialState.UNINITIALIZED
 
     internal fun enterPrivacyBrowser(verifiedEpoch: Long): Boolean {
-        if (isNasSourceSelected || !Environment.isExternalStorageManager() || isFileTransferInProgress) return false
+        if (!isLocalPageSelected || !Environment.isExternalStorageManager() || isFileTransferInProgress) return false
         val entered = PrivacyStore.withStableDirectoryMarks {
             val normalDirectory = PrivacyAccessGuard.resolveNormalRestoreDirectory(this, currentPath)
                 ?: return@withStableDirectoryMarks false
@@ -1049,6 +1269,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPrivacyBrowser() {
+        cancelSafePrivacyDrawListener()
         browserInitialized = true
         privacyBrowserActive = true
         replacingPrivateBrowser = false
@@ -1091,6 +1312,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openNormalDirectoryAfterPrivacy(path: String) {
+        if (!isLocalPageSelected) {
+            pendingNormalReturnPath = path
+            return
+        }
+        pendingNormalReturnPath = null
         browserInitialized = true
         val directory = PrivacyAccessGuard.resolveNormalRestoreDirectory(this, path)
         setCurrentPath(directory?.path ?: STORAGE_ROOT_PATH)
@@ -1114,6 +1340,12 @@ class MainActivity : AppCompatActivity() {
         dismissOrganizeUi()
         dismissBrowserOperationDialogs()
         fileTransferWorkflowController.onPrivacyMarksChanged()
+        if (!isLocalPageSelected) {
+            if (browserInitialized) {
+                localDirectoryInvalidatedWhileHidden = true
+            }
+            return
+        }
         if (!browserInitialized || replacingPrivateBrowser) return
         val scrollState = captureFileListScrollState()
         clearBrowserRows()
@@ -1121,35 +1353,72 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearBrowserRows() {
-        if (!isNasSourceSelected) etPath.text.clear()
-        listView.visibility = View.INVISIBLE
+        if (isLocalPageSelected) {
+            etPath.text.clear()
+            etPath.clearFocus()
+        }
+        if (::listView.isInitialized) {
+            listView.clearFocus()
+            listView.visibility = View.INVISIBLE
+        }
         privacyEmptyView.visibility = View.GONE
         fileItems.clear()
         notifyListChanged()
     }
 
     private fun onDirectoryDisplayed(path: String?) {
-        if (!isNasSourceSelected) {
-            listView.visibility = View.VISIBLE
-            privacyEmptyView.visibility = if (path == PRIVACY_VIRTUAL_ROOT_PATH && fileItems.isEmpty()) View.VISIBLE else View.GONE
-        }
-        if (!privacyBrowserActive && replacingPrivateBrowser) {
-            waitingForSafePrivacyDraw = true
-            replacingPrivateBrowser = false
+        if (!isLocalPageSelected) return
+        listView.visibility = View.VISIBLE
+        privacyEmptyView.visibility = if (path == PRIVACY_VIRTUAL_ROOT_PATH && fileItems.isEmpty()) View.VISIBLE else View.GONE
+        if (!completeSafePrivacyDrawIfReplacing() && privacyBrowserActive) {
             updateFileTransferToolbar()
-            val presentation = privacyBrowserPresentation
-            window.decorView.doOnPreDraw {
-                window.decorView.post {
-                    if (presentation == privacyBrowserPresentation && !privacyBrowserActive &&
-                        !replacingPrivateBrowser && !isDestroyed
-                    ) {
+        }
+        if (path != null) saveCurrentPath()
+    }
+
+    private fun completeSafePrivacyDrawIfReplacing(): Boolean {
+        if (privacyBrowserActive || !replacingPrivateBrowser) return false
+        waitingForSafePrivacyDraw = true
+        replacingPrivateBrowser = false
+        updateFileTransferToolbar()
+        updatePrivacyWindowProtection()
+        scheduleSafePrivacyDraw()
+        return true
+    }
+
+    private fun cancelSafePrivacyDrawListener() {
+        safePrivacyDrawListener?.removeListener()
+        safePrivacyDrawListener = null
+        safePrivacyDrawScheduled = false
+    }
+
+    private fun scheduleSafePrivacyDraw() {
+        if (!waitingForSafePrivacyDraw || privacyBrowserActive || replacingPrivateBrowser) return
+        cancelSafePrivacyDrawListener()
+        val presentation = privacyBrowserPresentation
+        val pageGen = sourceTransitionGeneration
+        safePrivacyDrawScheduled = true
+        safePrivacyDrawListener = window.decorView.doOnPreDraw {
+            safePrivacyDrawListener = null
+            window.decorView.post {
+                if (presentation == privacyBrowserPresentation &&
+                    pageGen == sourceTransitionGeneration &&
+                    waitingForSafePrivacyDraw &&
+                    !privacyBrowserActive &&
+                    !replacingPrivateBrowser &&
+                    !isFinishing &&
+                    !isDestroyed
+                ) {
+                    if (isActivityResumed && window.decorView.isAttachedToWindow) {
                         waitingForSafePrivacyDraw = false
+                        safePrivacyDrawScheduled = false
                         updatePrivacyWindowProtection()
+                    } else {
+                        safePrivacyDrawScheduled = false
                     }
                 }
             }
-        } else if (privacyBrowserActive) updateFileTransferToolbar()
-        if (path != null) saveCurrentPath()
+        }
     }
 
     private fun updatePrivacyWindowProtection() {
@@ -1257,20 +1526,23 @@ class MainActivity : AppCompatActivity() {
             goParent()
             return
         }
-        if (isNasSourceSelected) {
-            if (currentNasRelativePath.isNotEmpty()) {
-                goParent()
-            } else {
-                finish()
+        when (selectedPage) {
+            MainPage.HOME -> finish()
+            MainPage.NAS -> {
+                if (currentNasRelativePath.isNotEmpty()) {
+                    goParent()
+                } else {
+                    finish()
+                }
             }
-            return
+            MainPage.LOCAL -> {
+                if (!Environment.isExternalStorageManager() || isAtStorageRoot()) {
+                    finish()
+                } else {
+                    goParent()
+                }
+            }
         }
-        if (!Environment.isExternalStorageManager() || isAtStorageRoot()) {
-            finish()
-            return
-        }
-
-        goParent()
     }
 
     // 测试接口：返回最近一次恢复目录滚动时请求的 top 值，不参与运行时逻辑。
@@ -1351,7 +1623,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshAfterDetachedNormalPaste(changedDirectories: List<File>) {
-        if (isDestroyed || isFinishing || !browserInitialized || isNasSourceSelected || privacyBrowserActive ||
+        if (isDestroyed || isFinishing || !browserInitialized || !isLocalPageSelected || privacyBrowserActive ||
             !inBrowserOperationScope(null) || !Environment.isExternalStorageManager()
         ) return
 
@@ -1366,10 +1638,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun captureFileListScrollState(): FileListScrollState? = if (isNasSourceSelected) {
-        directoryScrollStateCache.get(currentPath)
-    } else {
-        directoryRefreshController.captureFileListScrollState()
+    private fun captureFileListScrollState(): FileListScrollState? = when {
+        isNasSourceSelected -> directoryScrollStateCache.get(currentPath)
+        isLocalPageSelected && browserInitialized -> directoryRefreshController.captureFileListScrollState()
+        else -> null
     }
 
     private fun showClassifyMenu() {
@@ -1491,7 +1763,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startComicMigration() {
-        if (privacyBrowserActive || replacingPrivateBrowser || PrivacySessionManager.isInPrivacySpace) return
+        if (!isLocalPageSelected || privacyBrowserActive || replacingPrivateBrowser || PrivacySessionManager.isInPrivacySpace) return
         if (!Environment.isExternalStorageManager()) {
             openManageAllFilesAccessSettings()
             return
@@ -1554,7 +1826,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun privacyDirectoryAction(directory: File): Int? {
-        if (isNasSourceSelected || !Environment.isExternalStorageManager() || !canUseBrowserItem(directory) ||
+        if (!isLocalPageSelected || !Environment.isExternalStorageManager() || !canUseBrowserItem(directory) ||
             isFileTransferInProgress || containsPendingFileTransferSource(directory)
         ) return null
         val target = PrivacyAccessGuard.resolveLocalPath(directory, allowRoot = false) ?: return null
@@ -1968,9 +2240,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val transfer = PendingFileTransfer(sourcePath, mode, isDirectory)
-        if (fileTransferController.restore(transfer, sourceExists)) {
-            updateFileTransferToolbar()
-        }
+        fileTransferController.restore(transfer, sourceExists)
     }
 
     private fun beginFileTransfer(file: File, mode: FileTransferMode) {
@@ -1980,7 +2250,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateFileTransferToolbar() {
         val transfer = browserPendingTransfer
         val isActive = transfer != null
-        val canUseLocalSourceActions = !isNasSourceSelected && !replacingPrivateBrowser
+        val canUseLocalSourceActions = isLocalPageSelected && !replacingPrivateBrowser
         val atPrivacyRoot = currentPath == PRIVACY_VIRTUAL_ROOT_PATH
         val pasteInCurrentArea = transfer?.let { inBrowserOperationScope(it.privacyEpoch) } == true && !atPrivacyRoot
         val normalToolbarButtons = arrayOf(
@@ -1999,7 +2269,7 @@ class MainActivity : AppCompatActivity() {
         if (privacyBrowserActive) {
             if (atPrivacyRoot) btnClassify.visibility = View.GONE
         }
-        val canNavigateBack = !isNasSourceSelected || currentNasRelativePath.isNotEmpty()
+        val canNavigateBack = isLocalPageSelected || (isNasSourceSelected && currentNasRelativePath.isNotEmpty())
         btnBack.contentDescription = getString(if (atPrivacyRoot) R.string.privacy_exit_space else R.string.back)
         btnBack.visibility = if (isActive) View.GONE else View.VISIBLE
         btnBack.isEnabled = !isActive && !nasDownloadInProgress && canNavigateBack &&
@@ -2009,6 +2279,8 @@ class MainActivity : AppCompatActivity() {
         val canSwitchSource = pendingFileTransfer == null && !nasDownloadInProgress
         sourceNasButton.isEnabled = canSwitchSource
         sourceLocalButton.isEnabled = canSwitchSource
+        sourceNasButton.isSelected = isNasSourceSelected
+        sourceLocalButton.isSelected = isLocalPageSelected
         sourceSwitchTrack.alpha = if (canSwitchSource) 1f else 0.45f
 
         btnIncognitoMode.isEnabled = !isActive && !nasDownloadInProgress
@@ -2042,35 +2314,43 @@ class MainActivity : AppCompatActivity() {
             !nasDirectoryLoadInProgress && !nasDownloadInProgress
     }
 
-    private fun selectFileSource(isNas: Boolean) {
-        if (isNas == isNasSourceSelected || pendingFileTransfer != null) return
+    private fun selectFileSource(targetPage: MainPage) {
+        if (targetPage == selectedPage || pendingFileTransfer != null) return
 
-        val wasNas = isNasSourceSelected
+        val previousPage = selectedPage
         var replacingLocal = false
-        var localPathChanged = false
-        if (wasNas) {
-            invalidateNasInteractions()
-            cancelNasDirectoryRequest()
-            val directory = PrivacyAccessGuard.resolveNormalRestoreDirectory(this, currentPath)
-            val ordinaryPath = directory?.path ?: STORAGE_ROOT_PATH
-            if (ordinaryPath != currentPath) {
-                clearBrowserRows()
-                setCurrentPath(ordinaryPath)
-                localPathChanged = true
-            }
-        } else {
-            if (!preservingPendingNasReopenOnSwitch) {
+        when (previousPage) {
+            MainPage.HOME -> Unit
+            MainPage.NAS -> {
                 invalidateNasInteractions()
+                cancelNasDirectoryRequest()
             }
-            val restorePath = PrivacySessionManager.exitPrivacySpace()
-                ?: PrivacySessionManager.consumePendingNormalRestorePath()
-            replacingLocal = replacingPrivateBrowser || restorePath != null
-            if (restorePath != null) {
-                openNormalDirectoryAfterPrivacy(restorePath)
-            } else if (!replacingLocal) {
-                captureFileListScrollState()?.let(::normalScrollState)?.let(directoryScrollStateCache::save)
+            MainPage.LOCAL -> {
+                if (!preservingPendingNasReopenOnSwitch) {
+                    invalidateNasInteractions()
+                }
+                val restorePath = PrivacySessionManager.exitPrivacySpace()
+                    ?: PrivacySessionManager.consumePendingNormalRestorePath()
+                replacingLocal = replacingPrivateBrowser || restorePath != null
+                if (restorePath != null) {
+                    pendingNormalReturnPath = restorePath
+                } else if (!replacingLocal) {
+                    captureFileListScrollState()?.let(::normalScrollState)?.let(directoryScrollStateCache::save)
+                    saveCurrentPath()
+                }
+                directoryLoadGeneration.incrementAndGet()
+                directoryRefreshController.cancelPendingDirectoryPresentation()
+                privacyPullDownLayout.cancelPull()
+                sidePanelController.dismissSidePanelsImmediately()
+                dismissBrowserItemMenu()
+                dismissOrganizeUi()
+                dismissBrowserOperationDialogs()
+                if (replacingLocal) {
+                    clearBrowserRows()
+                }
             }
         }
+
         val generation = ++sourceTransitionGeneration
         listView.animate().cancel()
         nasEmptyState.animate().cancel()
@@ -2078,38 +2358,90 @@ class MainActivity : AppCompatActivity() {
         listView.alpha = 1f
         nasEmptyState.translationX = 0f
         nasEmptyState.alpha = 1f
-        listView.visibility = if (wasNas || replacingLocal) View.GONE else View.VISIBLE
-        nasEmptyState.visibility = if (wasNas) View.VISIBLE else View.GONE
+        listView.visibility = if (previousPage == MainPage.LOCAL && !replacingLocal) View.VISIBLE else View.GONE
+        nasEmptyState.visibility = if (previousPage == MainPage.NAS) View.VISIBLE else View.GONE
 
-        isNasSourceSelected = isNas
-        updateNasCacheSummary()
-        updateSourcePathDisplay()
-        if (isNas) {
-            updateNasEmptyState(
-                reopenActionGeneration = if (preservingPendingNasReopenOnSwitch) {
-                    pendingNasArchiveReopen?.actionGeneration
+        selectedPage = targetPage
+        when (targetPage) {
+            MainPage.HOME -> {
+                updateSourcePathDisplay()
+                completeSafePrivacyDrawIfReplacing()
+            }
+            MainPage.NAS -> {
+                updateSourcePathDisplay()
+                updateNasEmptyState(
+                    reopenActionGeneration = if (preservingPendingNasReopenOnSwitch) {
+                        pendingNasArchiveReopen?.actionGeneration
+                    } else {
+                        null
+                    }
+                )
+                updateNasCacheSummary()
+                completeSafePrivacyDrawIfReplacing()
+            }
+            MainPage.LOCAL -> {
+                val returnPath = pendingNormalReturnPath
+                pendingNormalReturnPath = null
+                val invalidated = localDirectoryInvalidatedWhileHidden
+                localDirectoryInvalidatedWhileHidden = false
+                val downloadedDirectory = pendingLocalDownloadDirectory
+                pendingLocalDownloadDirectory = null
+
+                if (!Environment.isExternalStorageManager()) {
+                    etPath.setText(R.string.storage_permission_required)
+                    fileItems.clear()
+                    notifyListChanged()
+                    completeSafePrivacyDrawIfReplacing()
+                } else if (!browserInitialized) {
+                    if (returnPath != null) {
+                        if (!openPendingCenteredTargetIfPresent()) {
+                            openNormalDirectoryAfterPrivacy(returnPath)
+                        }
+                    } else {
+                        initializeBrowserIfPermitted(scrollStateToRestore = directoryScrollStateCache.get(currentPath))
+                    }
                 } else {
-                    null
+                    var localPathChanged = false
+                    val resolvedPath = PrivacyAccessGuard.resolveNormalRestoreDirectory(this, returnPath ?: currentPath)?.path
+                        ?: STORAGE_ROOT_PATH
+                    if (resolvedPath != currentPath) {
+                        clearBrowserRows()
+                        setCurrentPath(resolvedPath)
+                        localPathChanged = true
+                    } else if (invalidated) {
+                        clearBrowserRows()
+                    }
+                    if (returnPath != null ||
+                        localPathChanged ||
+                        replacingPrivateBrowser ||
+                        invalidated ||
+                        downloadedDirectory?.path == currentPath
+                    ) {
+                        loadCurrentDirectory(scrollStateToRestore = directoryScrollStateCache.get(currentPath))
+                    } else {
+                        updateSourcePathDisplay()
+                    }
                 }
-            )
-        } else {
-            val downloadedDirectory = pendingLocalDownloadDirectory
-            pendingLocalDownloadDirectory = null
-            if (localPathChanged || replacingPrivateBrowser || downloadedDirectory?.path == currentPath) {
-                loadCurrentDirectory(scrollStateToRestore = directoryScrollStateCache.get(currentPath))
             }
         }
-        updateSourceSwitchAppearance(isNas)
+        if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser && !safePrivacyDrawScheduled) {
+            scheduleSafePrivacyDraw()
+        }
+        updateSourceSwitchAppearance(targetPage)
         updateFileTransferToolbar()
 
+        val animateBetweenLocalAndNas =
+            (previousPage == MainPage.LOCAL && targetPage == MainPage.NAS) ||
+                (previousPage == MainPage.NAS && targetPage == MainPage.LOCAL)
         val width = findViewById<View>(R.id.fileListPanel).width.toFloat()
-        if (replacingLocal || width <= 0f) {
-            listView.visibility = if (isNas) View.GONE else View.VISIBLE
-            nasEmptyState.visibility = if (isNas) View.VISIBLE else View.GONE
+        if (replacingLocal || !animateBetweenLocalAndNas || width <= 0f) {
+            listView.visibility = if (targetPage == MainPage.LOCAL) View.VISIBLE else View.GONE
+            nasEmptyState.visibility = if (targetPage == MainPage.NAS) View.VISIBLE else View.GONE
             return
         }
 
-        val outgoing = if (wasNas) nasEmptyState else listView
+        val isNas = targetPage == MainPage.NAS
+        val outgoing = if (previousPage == MainPage.NAS) nasEmptyState else listView
         val incoming = if (isNas) nasEmptyState else listView
         incoming.translationX = if (isNas) width else -width
         incoming.alpha = 0.96f
@@ -2143,20 +2475,24 @@ class MainActivity : AppCompatActivity() {
         if (!enabled) {
             invalidateNasInteractions()
             if (isNasSourceSelected) {
-                selectFileSource(isNas = false)
+                selectFileSource(MainPage.LOCAL)
             }
         }
     }
 
-    private fun updateSourceSwitchAppearance(isNas: Boolean, animate: Boolean = true) {
+    private fun updateSourceSwitchAppearance(targetPage: MainPage, animate: Boolean = true) {
+        val isNas = targetPage == MainPage.NAS
+        val isLocal = targetPage == MainPage.LOCAL
         val activeColor = getColor(R.color.comiclab_text_on_accent)
         val inactiveColor = getColor(R.color.comiclab_text_secondary)
         val nasColor = if (isNas) activeColor else inactiveColor
-        val localColor = if (isNas) inactiveColor else activeColor
+        val localColor = if (isLocal) activeColor else inactiveColor
         sourceNasLabel.setTextColor(nasColor)
         sourceNasIcon.setColorFilter(nasColor)
         sourceLocalLabel.setTextColor(localColor)
         sourceLocalIcon.setColorFilter(localColor)
+        sourceNasButton.isSelected = isNas
+        sourceLocalButton.isSelected = isLocal
 
         val targetTranslationX = if (isNas) 0f else resources.getDimension(
             R.dimen.file_source_switch_segment_width
@@ -2174,24 +2510,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSourcePathDisplay() {
-        if (isNasSourceSelected) {
-            val profile = selectedNasProfile
-            if (profile == null) {
-                etPath.setText(R.string.nas_not_connected_path)
-            } else {
-                val remotePathParts = currentNasRelativePath
-                    .split('\\', '/')
-                    .filter(String::isNotBlank)
-                etPath.setText(
-                    (listOf("NAS", profile.name) + remotePathParts)
-                        .joinToString("/")
-                )
+        when (selectedPage) {
+            MainPage.HOME -> etPath.text.clear()
+            MainPage.NAS -> {
+                val profile = selectedNasProfile
+                if (profile == null) {
+                    etPath.setText(R.string.nas_not_connected_path)
+                } else {
+                    val remotePathParts = currentNasRelativePath
+                        .split('\\', '/')
+                        .filter(String::isNotBlank)
+                    etPath.setText(
+                        (listOf("NAS", profile.name) + remotePathParts)
+                            .joinToString("/")
+                    )
+                }
             }
-        } else if (Environment.isExternalStorageManager()) {
-            if (currentPath == PRIVACY_VIRTUAL_ROOT_PATH) etPath.setText(R.string.privacy_browser_title)
-            else etPath.setText(currentPath)
-        } else {
-            etPath.setText(R.string.storage_permission_required)
+            MainPage.LOCAL -> {
+                if (Environment.isExternalStorageManager()) {
+                    if (currentPath == PRIVACY_VIRTUAL_ROOT_PATH) etPath.setText(R.string.privacy_browser_title)
+                    else etPath.setText(currentPath)
+                } else {
+                    etPath.setText(R.string.storage_permission_required)
+                }
+            }
         }
     }
 
@@ -2479,7 +2821,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             preservingPendingNasReopenOnSwitch = openArchive
             try {
-                selectFileSource(isNas = true)
+                selectFileSource(MainPage.NAS)
             } finally {
                 preservingPendingNasReopenOnSwitch = false
             }
@@ -3260,7 +3602,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateNasCacheSummary() {
-        if (!::btnNasCacheManagement.isInitialized ||
+        if (!isNasSourceSelected ||
+            !::btnNasCacheManagement.isInitialized ||
             !::btnNasCacheManagementEmpty.isInitialized
         ) {
             return
@@ -4371,7 +4714,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveCurrentPath() {
-        if (privacyBrowserActive || replacingPrivateBrowser ||
+        if (!isLocalPageSelected ||
+            !browserInitialized ||
+            !Environment.isExternalStorageManager() ||
+            privacyBrowserActive ||
+            replacingPrivateBrowser ||
             PrivacyAccessGuard.resolveLocalPath(File(currentPath)) == null ||
             PrivacyStore.isUnderPrivacyDirectory(this, currentPath)
         ) return
@@ -4430,6 +4777,8 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_CENTER_TARGET_PATH = "center_target_path"
         internal const val EXTRA_CENTER_TARGET_PRIVACY_EPOCH = "center_target_privacy_epoch"
         private const val KEY_STORAGE_PERMISSION_PROMPTED = "storage_permission_prompted"
+        private const val KEY_SELECTED_PAGE = "selected_page"
+        private const val KEY_PENDING_CENTER_TARGET_PATH = "pending_center_target_path"
         private const val KEY_CURRENT_PATH = "current_path"
         private const val KEY_FILE_LIST_SCROLL_DIRECTORY_PATH = "file_list_scroll_directory_path"
         private const val KEY_FILE_LIST_SCROLL_POSITION = "file_list_scroll_position"

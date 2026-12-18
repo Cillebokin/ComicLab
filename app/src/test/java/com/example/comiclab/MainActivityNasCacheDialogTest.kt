@@ -44,7 +44,7 @@ class MainActivityNasCacheDialogTest {
 
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
-            org.robolectric.util.ReflectionHelpers.setField(activity, "isNasSourceSelected", true)
+            org.robolectric.util.ReflectionHelpers.setField(activity, "selectedPage", MainActivity.MainPage.NAS)
             org.robolectric.util.ReflectionHelpers.setField(activity, "selectedNasProfile", profile)
             org.robolectric.util.ReflectionHelpers.setField(activity, "currentNasRelativePath", "")
 
@@ -136,7 +136,7 @@ class MainActivityNasCacheDialogTest {
 
         // Helper to show each of the 3 dialog types cleanly on a fresh controller.
         fun openSessionPasswordDialog(activity: MainActivity): Pair<android.app.AlertDialog, android.widget.EditText> {
-            org.robolectric.util.ReflectionHelpers.setField(activity, "isNasSourceSelected", true)
+            org.robolectric.util.ReflectionHelpers.setField(activity, "selectedPage", MainActivity.MainPage.NAS)
             org.robolectric.util.ReflectionHelpers.setField(activity, "selectedNasProfile", profileA)
             org.robolectric.util.ReflectionHelpers.setField(activity, "currentNasRelativePath", "series")
             invokeStartNasArchiveDownload(activity, entryInSeries, false, null)
@@ -174,7 +174,7 @@ class MainActivityNasCacheDialogTest {
         }
 
         fun openRemoteChangedRefreshDialog(activity: MainActivity): android.app.AlertDialog {
-            org.robolectric.util.ReflectionHelpers.setField(activity, "isNasSourceSelected", true)
+            org.robolectric.util.ReflectionHelpers.setField(activity, "selectedPage", MainActivity.MainPage.NAS)
             org.robolectric.util.ReflectionHelpers.setField(activity, "selectedNasProfile", profileA)
             org.robolectric.util.ReflectionHelpers.setField(activity, "currentNasRelativePath", "series")
             com.example.comiclab.core.nas.NasShareStore.setSessionPassword(profileA, "pwA")
@@ -281,7 +281,7 @@ class MainActivityNasCacheDialogTest {
                 org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(
                     activity,
                     "selectFileSource",
-                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, false)
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(MainActivity.MainPage::class.java, MainActivity.MainPage.LOCAL)
                 )
                 shadowOf(Looper.getMainLooper()).idle()
                 assertFalse(dialog3.isShowing)
@@ -447,7 +447,7 @@ class MainActivityNasCacheDialogTest {
             org.junit.Assert.assertNull(shadowOf(app).nextStartedActivity)
 
             // 4. Invalidated HOME request (via onPrivacyBrowserLocked) neither calls onHomeReady nor opens preview.
-            org.robolectric.util.ReflectionHelpers.setField(activity, "isNasSourceSelected", true)
+            org.robolectric.util.ReflectionHelpers.setField(activity, "selectedPage", MainActivity.MainPage.NAS)
             org.robolectric.util.ReflectionHelpers.setField(activity, "selectedNasProfile", profile)
             org.robolectric.util.ReflectionHelpers.setField(activity, "currentNasRelativePath", "")
             var lockExpiredCalled = false
@@ -491,7 +491,7 @@ class MainActivityNasCacheDialogTest {
         val zipBytes = createTinyCbzBytes()
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
-            org.robolectric.util.ReflectionHelpers.setField(activity, "isNasSourceSelected", true)
+            org.robolectric.util.ReflectionHelpers.setField(activity, "selectedPage", MainActivity.MainPage.NAS)
             org.robolectric.util.ReflectionHelpers.setField(activity, "selectedNasProfile", profile)
             org.robolectric.util.ReflectionHelpers.setField(activity, "currentNasRelativePath", "")
             com.example.comiclab.core.nas.NasShareStore.setSessionPassword(profile, "top-secret-credential")

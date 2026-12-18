@@ -101,7 +101,7 @@ class NasArchiveDownloadRobolectricTest {
 
         org.robolectric.Robolectric.buildActivity(com.example.comiclab.MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
-            org.robolectric.util.ReflectionHelpers.setField(activity, "isNasSourceSelected", true)
+            org.robolectric.util.ReflectionHelpers.setField(activity, "selectedPage", com.example.comiclab.MainActivity.MainPage.NAS)
             org.robolectric.util.ReflectionHelpers.setField(activity, "selectedNasProfile", profile)
             org.robolectric.util.ReflectionHelpers.setField(activity, "currentNasRelativePath", "")
 

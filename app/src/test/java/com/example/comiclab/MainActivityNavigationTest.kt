@@ -1108,6 +1108,420 @@ class MainActivityNavigationTest {
             PrivacyStore.privacyDirectories(context).forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
         }
     }
+
+    @Test
+    fun centerTargetIsConsumedOnceClearedFromIntentAndNeverReplayedOnRecreate() {
+        val root = temporaryFolder.newFolder("storage_center_once_${System.nanoTime()}")
+        val targetDir = File(root, "seriesA").apply { check(mkdir()) }
+        val otherDir = File(root, "seriesB").apply { check(mkdir()) }
+        val targetBook = File(targetDir, "book1.cbz").apply { writeText("fixture") }
+        val privateDir = File(root, "hidden").apply { check(mkdir()) }
+        val privateBook = File(privateDir, "secret.cbz").apply { writeText("fixture") }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, privateDir))
+        com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, true)
+        context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+            .putString("current_path", otherDir.path)
+            .putBoolean("storage_permission_prompted", true)
+            .commit()
+
+        try {
+            val launchIntent = Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_CENTER_TARGET_PATH, targetBook.path)
+            val controller = Robolectric.buildActivity(MainActivity::class.java, launchIntent).setup()
+            try {
+                val activity = controller.get()
+                awaitDirectoryLoad(activity)
+                assertEquals(targetDir.path, activity.currentPathForTest)
+                assertFalse(activity.intent.hasExtra(MainActivity.EXTRA_CENTER_TARGET_PATH))
+                assertFalse(activity.intent.hasExtra(MainActivity.EXTRA_CENTER_TARGET_PRIVACY_EPOCH))
+                assertNull(ReflectionHelpers.getField<String?>(activity, "pendingCenterTargetPath"))
+
+                // Switch to NAS and recreate; old center target must not hijack back to LOCAL.
+                assertTrue(activity.findViewById<View>(R.id.btnSourceNas).performClick())
+                controller.recreate()
+                val recreated = controller.get()
+                assertTrue(recreated.findViewById<View>(R.id.btnSourceNas).isSelected)
+                assertEquals(View.VISIBLE, recreated.findViewById<View>(R.id.nasEmptyState).visibility)
+                assertNull(ReflectionHelpers.getField<String?>(recreated, "pendingCenterTargetPath"))
+
+                // Rejected target while on NAS clears Intent extras & does not replay across recreate.
+                val rejectedIntent = Intent(context, MainActivity::class.java)
+                    .putExtra(MainActivity.EXTRA_CENTER_TARGET_PATH, privateBook.path)
+                    .putExtra(MainActivity.EXTRA_CENTER_TARGET_PRIVACY_EPOCH, 987654L)
+                controller.newIntent(rejectedIntent)
+                assertFalse(recreated.intent.hasExtra(MainActivity.EXTRA_CENTER_TARGET_PATH))
+                assertFalse(recreated.intent.hasExtra(MainActivity.EXTRA_CENTER_TARGET_PRIVACY_EPOCH))
+                assertTrue(recreated.findViewById<View>(R.id.btnSourceNas).isSelected)
+                controller.recreate()
+                val afterRejectedRecreate = controller.get()
+                assertTrue(afterRejectedRecreate.findViewById<View>(R.id.btnSourceNas).isSelected)
+                org.junit.Assert.assertNotEquals(privateDir.path, afterRejectedRecreate.currentPathForTest)
+            } finally {
+                controller.pause().stop().destroy()
+            }
+        } finally {
+            PrivacyStore.privacyDirectories(context).forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
+            com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, false)
+        }
+    }
+
+    @Test
+    fun ungrantedPendingCenterTargetSurvivesRecreateOnlyForOrdinaryTargets() {
+        val root = temporaryFolder.newFolder("storage_center_perm_${System.nanoTime()}")
+        val targetDir = File(root, "ordinaryDir").apply { check(mkdir()) }
+        val ordinaryBook = File(targetDir, "book1.cbz").apply { writeText("fixture") }
+        val privateDir = File(root, "privateDir").apply { check(mkdir()) }
+        val privateBook = File(privateDir, "secret.cbz").apply { writeText("fixture") }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, privateDir))
+        context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+            .putString("current_path", root.path)
+            .putBoolean("storage_permission_prompted", true)
+            .commit()
+
+        try {
+            // 1. Ordinary center target survives recreate while ungranted, then navigates once permission returns.
+            ShadowManageExternalStorage.allowed = false
+            val ordinaryIntent = Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_CENTER_TARGET_PATH, ordinaryBook.path)
+            val ordinaryController = Robolectric.buildActivity(MainActivity::class.java, ordinaryIntent).setup()
+            try {
+                val activity = ordinaryController.get()
+                assertFalse(activity.intent.hasExtra(MainActivity.EXTRA_CENTER_TARGET_PATH))
+                assertEquals(ordinaryBook.path, ReflectionHelpers.getField<String?>(activity, "pendingCenterTargetPath"))
+
+                ordinaryController.recreate()
+                val recreated = ordinaryController.get()
+                assertEquals(ordinaryBook.path, ReflectionHelpers.getField<String?>(recreated, "pendingCenterTargetPath"))
+                assertNull(ReflectionHelpers.getField<Long?>(recreated, "pendingCenterTargetPrivacyEpoch"))
+
+                ShadowManageExternalStorage.allowed = true
+                ordinaryController.pause().resume()
+                awaitDirectoryLoad(recreated)
+                assertEquals(targetDir.path, recreated.currentPathForTest)
+                assertNull(ReflectionHelpers.getField<String?>(recreated, "pendingCenterTargetPath"))
+            } finally {
+                ordinaryController.pause().stop().destroy()
+            }
+
+            // 2. Private/epoch target while ungranted is rejected immediately and never persisted in saved state.
+            context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+                .putString("current_path", root.path)
+                .commit()
+            ShadowManageExternalStorage.allowed = false
+            val privateIntent = Intent(context, MainActivity::class.java)
+                .putExtra(MainActivity.EXTRA_CENTER_TARGET_PATH, privateBook.path)
+                .putExtra(MainActivity.EXTRA_CENTER_TARGET_PRIVACY_EPOCH, 123L)
+            val privateController = Robolectric.buildActivity(MainActivity::class.java, privateIntent).setup()
+            try {
+                val activity = privateController.get()
+                assertNull(ReflectionHelpers.getField<String?>(activity, "pendingCenterTargetPath"))
+                assertNull(ReflectionHelpers.getField<Long?>(activity, "pendingCenterTargetPrivacyEpoch"))
+
+                val savedBundle = android.os.Bundle()
+                privateController.pause().stop().saveInstanceState(savedBundle)
+                assertNull(savedBundle.getString("pending_center_target_path"))
+                privateController.destroy()
+
+                ShadowManageExternalStorage.allowed = true
+                val restoredController = Robolectric.buildActivity(MainActivity::class.java, null).setup(savedBundle)
+                try {
+                    val restored = restoredController.get()
+                    awaitDirectoryLoad(restored)
+                    assertEquals(root.path, restored.currentPathForTest)
+                } finally {
+                    restoredController.pause().stop().destroy()
+                }
+            } finally {
+                PrivacySessionManager.lock()
+            }
+        } finally {
+            ShadowManageExternalStorage.allowed = true
+            PrivacyStore.privacyDirectories(context).forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
+        }
+    }
+
+    @Test
+    fun hiddenLocalPageRejectsAsyncCallbacksInvalidatesMarksAndProtectsSavedPath() {
+        val root = temporaryFolder.newFolder("storage_hidden_local_${System.nanoTime()}")
+        val initialDir = File(root, "initial").apply { check(mkdir()) }
+        val otherDir = File(root, "other").apply { check(mkdir()) }
+        val subFolder = File(initialDir, "soonHidden").apply { check(mkdir()) }
+        File(subFolder, "book.cbz").writeText("fixture")
+        val keptFolder = File(initialDir, "staysVisible").apply { check(mkdir()) }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+        com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, true)
+        val prefs = context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("current_path", initialDir.path)
+            .putBoolean("storage_permission_prompted", true)
+            .commit()
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitDirectoryLoad(activity)
+            val list = activity.findViewById<ListView>(R.id.listFiles)
+            val etPath = activity.findViewById<EditText>(R.id.etPath)
+            assertTrue(displayedFiles(list).contains(subFolder))
+
+            // 1. Direct controller test: stale Loaded / PermissionRequired / childCount callbacks arriving after
+            //    leaving LOCAL are dropped before mutating path/UI/callbacks.
+            val staleItems = mutableListOf<FileItem>()
+            var resolvedPathApplied: String? = null
+            var notifyCount = 0
+            var displayedCallbackCount = 0
+            var adapterProviderCalls = 0
+            var localPageActive = true
+            var dropOnSecondActiveRead = false
+            val isolatedExecutor = java.util.concurrent.ThreadPoolExecutor(
+                1,
+                1,
+                0L,
+                TimeUnit.MILLISECONDS,
+                java.util.concurrent.LinkedBlockingQueue()
+            )
+            val isolatedCountExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+            try {
+                val realAdapter = ReflectionHelpers.getField<com.example.comiclab.ui.browser.FileListAdapter>(
+                    activity,
+                    "fileListAdapter"
+                )
+                val fakeGen = java.util.concurrent.atomic.AtomicInteger(0)
+                val directoryController = com.example.comiclab.ui.browser.DirectoryBrowserController(
+                    storageRootPath = root.path,
+                    loadDispatcher = com.example.comiclab.core.concurrent.LatestTaskDispatcher(isolatedExecutor),
+                    childCountExecutor = isolatedCountExecutor,
+                    loadGeneration = fakeGen,
+                    childCountCache = ReflectionHelpers.getField(activity, "directoryChildCountCache"),
+                    scrollStateCache = com.example.comiclab.ui.browser.DirectoryScrollStateCache(),
+                    pendingChildPaths = java.util.Collections.synchronizedSet(hashSetOf()),
+                    context = activity
+                )
+                val fakeListView = ListView(activity)
+                fakeListView.adapter = realAdapter
+                val etMirror = EditText(activity).apply { setText("NAS://marker") }
+                val refreshController = com.example.comiclab.ui.browser.refresh.DirectoryRefreshController(
+                    activity = activity,
+                    directoryBrowserController = directoryController,
+                    directoryLoadGeneration = fakeGen,
+                    sortOrderProvider = { com.example.comiclab.ui.browser.DirectorySortOrder.NAME_ASC },
+                    listViewOrNull = { fakeListView },
+                    fileListAdapterProvider = {
+                        adapterProviderCalls++
+                        realAdapter
+                    },
+                    pathInputProvider = { etMirror },
+                    fileItems = staleItems,
+                    currentPathProvider = { initialDir.path },
+                    applyResolvedPath = { resolvedPathApplied = it },
+                    notifyListChanged = { notifyCount++ },
+                    onDirectoryDisplayed = { displayedCallbackCount++ },
+                    isLocalPageActive = {
+                        val active = localPageActive
+                        if (dropOnSecondActiveRead) {
+                            localPageActive = false
+                        }
+                        active
+                    }
+                )
+
+                // Async Loaded callback arrives on UI thread AFTER user already switched off LOCAL.
+                refreshController.loadCurrentDirectory()
+                isolatedExecutor.submit {}.get(5, TimeUnit.SECONDS)
+                localPageActive = false
+                shadowOf(Looper.getMainLooper()).idle()
+                assertNull(resolvedPathApplied)
+                assertEquals(0, notifyCount)
+                assertEquals(0, displayedCallbackCount)
+                assertEquals(0, adapterProviderCalls)
+                assertTrue(staleItems.isEmpty())
+                assertEquals("NAS://marker", etMirror.text.toString())
+
+                // Synchronous PermissionRequired callback rejected if page deactivated before commit.
+                localPageActive = true
+                dropOnSecondActiveRead = true
+                ShadowManageExternalStorage.allowed = false
+                refreshController.loadCurrentDirectory()
+                ShadowManageExternalStorage.allowed = true
+                dropOnSecondActiveRead = false
+                assertEquals("NAS://marker", etMirror.text.toString())
+                assertEquals(0, notifyCount)
+                assertEquals(0, displayedCallbackCount)
+
+                // Also verify child count callback posted to UI thread is ignored once hidden.
+                localPageActive = true
+                refreshController.requestDirectoryChildCount(keptFolder)
+                isolatedCountExecutor.submit {}.get(5, TimeUnit.SECONDS)
+                localPageActive = false
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(0, adapterProviderCalls)
+            } finally {
+                ShadowManageExternalStorage.allowed = true
+                isolatedExecutor.shutdownNow()
+                isolatedCountExecutor.shutdownNow()
+            }
+
+            // 2. Switching to NAS protects KEY_CURRENT_PATH and defers privacy mark invalidation until return.
+            assertTrue(activity.findViewById<View>(R.id.btnSourceNas).performClick())
+            val nasPathText = etPath.text.toString()
+            val generation = ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicInteger>(
+                activity,
+                "directoryLoadGeneration"
+            )
+            val genOnNas = generation.get()
+
+            assertTrue(PrivacyStore.addPrivacyDirectory(context, subFolder))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(genOnNas, generation.get())
+            assertEquals(nasPathText, etPath.text.toString())
+            assertTrue(ReflectionHelpers.getField<Boolean>(activity, "localDirectoryInvalidatedWhileHidden"))
+
+            // Paused while on NAS with changed in-memory path must not overwrite KEY_CURRENT_PATH.
+            activity.currentPathForTest = otherDir.path
+            controller.pause()
+            assertEquals(initialDir.path, prefs.getString("current_path", null))
+            controller.resume()
+
+            // Return to LOCAL must trigger reload with updated marks & preserve initialDir.
+            activity.currentPathForTest = initialDir.path
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectoryLoad(activity)
+            assertTrue(generation.get() > genOnNas)
+            assertFalse(ReflectionHelpers.getField<Boolean>(activity, "localDirectoryInvalidatedWhileHidden"))
+            assertFalse(displayedFiles(list).contains(subFolder))
+            assertTrue(displayedFiles(list).contains(keptFolder))
+        } finally {
+            controller.pause().stop().destroy()
+            PrivacyStore.privacyDirectories(context).forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
+            com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, false)
+        }
+    }
+
+    @Test
+    fun safePrivacyDrawHoldsProtectionWhilePausedAndRecoversOnResumeOrPermissionDenied() {
+        val root = temporaryFolder.newFolder("storage_safe_draw_${System.nanoTime()}")
+        val privateDir = File(root, "privateBox").apply { check(mkdir()) }
+        File(privateDir, "secret.cbz").writeText("fixture")
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, privateDir))
+        com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, true)
+        context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+            .putString("current_path", root.path)
+            .putBoolean("storage_permission_prompted", true)
+            .commit()
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitDirectoryLoad(activity)
+            fun isSecureWindow(): Boolean =
+                activity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
+
+            // 1. Exit privacy directly to NAS, pause BEFORE pre-draw completes, verify FLAG_SECURE held,
+            //    then resume -> pre-draw + idle clears FLAG_SECURE.
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectoryLoad(activity)
+            assertTrue(isSecureWindow())
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceNas).performClick())
+            assertTrue(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertFalse(ReflectionHelpers.getField<Boolean>(activity, "replacingPrivateBrowser"))
+            assertTrue(isSecureWindow())
+
+            controller.pause()
+            assertFalse(ReflectionHelpers.getField<Boolean>(activity, "safePrivacyDrawScheduled"))
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertTrue(isSecureWindow())
+
+            controller.resume()
+            assertTrue(ReflectionHelpers.getField<Boolean>(activity, "safePrivacyDrawScheduled"))
+            assertTrue(isSecureWindow())
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertFalse(isSecureWindow())
+
+            // 2. Permission revoked in privacy mode recovers via permission-required view safe pre-draw.
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectoryLoad(activity)
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectoryLoad(activity)
+            assertTrue(isSecureWindow())
+
+            ShadowManageExternalStorage.allowed = false
+            controller.pause().resume()
+            assertTrue(isSecureWindow())
+            assertEquals(
+                context.getString(R.string.storage_permission_required),
+                activity.findViewById<EditText>(R.id.etPath).text.toString()
+            )
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(ReflectionHelpers.getField<Boolean>(activity, "waitingForSafePrivacyDraw"))
+            assertFalse(isSecureWindow())
+        } finally {
+            ShadowManageExternalStorage.allowed = true
+            PrivacySessionManager.lock()
+            controller.pause().stop().destroy()
+            PrivacyStore.privacyDirectories(context).forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
+            com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, false)
+        }
+    }
+
+    @Test
+    fun coldStartOnLocalSkipsNasCacheSummaryUntilSwitchingToNas() {
+        val root = temporaryFolder.newFolder("storage_cold_nas_skip_${System.nanoTime()}")
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+        com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, true)
+        context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+            .putString("current_path", root.path)
+            .putBoolean("storage_permission_prompted", true)
+            .commit()
+
+        val share = com.example.comiclab.core.nas.NasShareProfile("cold-share", "NAS", "127.0.0.1", "comics", "u", false)
+        val entry = com.example.comiclab.core.nas.NasDirectoryEntry("book.cbz", "book.cbz", false, 64L, 1_700_000_000_000L)
+        val cachedFile = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheFile(
+            com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheDirectory(context.cacheDir),
+            share,
+            entry
+        ).apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(64) { 1 })
+        }
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitDirectoryLoad(activity)
+            val cacheButton = activity.findViewById<android.widget.TextView>(R.id.btnNasCacheManagement)
+            val emptyCacheButton = activity.findViewById<android.widget.TextView>(R.id.btnNasCacheManagementEmpty)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
+            assertEquals(context.getString(R.string.nas_cache_button_empty), cacheButton.text.toString())
+            assertEquals(View.GONE, cacheButton.visibility)
+            assertEquals(View.GONE, emptyCacheButton.visibility)
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceNas).performClick())
+            assertTrue(activity.findViewById<View>(R.id.btnSourceNas).isSelected)
+            org.junit.Assert.assertNotEquals(
+                context.getString(R.string.nas_cache_button_empty),
+                cacheButton.text.toString()
+            )
+            assertEquals(View.VISIBLE, emptyCacheButton.visibility)
+        } finally {
+            controller.pause().stop().destroy()
+            cachedFile.delete()
+            com.example.comiclab.core.nas.NasShareStore.setNasEnabled(context, false)
+        }
+    }
 }
 
 @Implements(Environment::class)

@@ -188,9 +188,11 @@ class NasLocalDownloadPrivacyTest {
             val epoch = PrivacySessionManager.sessionEpoch
 
             val nasButton = activity.findViewById<View>(R.id.btnSourceNas)
+            val localButton = activity.findViewById<View>(R.id.btnSourceLocal)
             assertTrue(nasButton.isEnabled)
             val lockObserver = PrivacySessionManager.Listener {
-                assertFalse(ReflectionHelpers.getField(activity, "isNasSourceSelected"))
+                assertFalse(nasButton.isSelected)
+                assertTrue(localButton.isSelected)
             }
             PrivacySessionManager.addListener(lockObserver)
             try {
@@ -212,7 +214,8 @@ class NasLocalDownloadPrivacyTest {
             returnToLocal(controller)
             awaitDirectory(activity)
             layout(list)
-            assertFalse(ReflectionHelpers.getField(activity, "isNasSourceSelected"))
+            assertFalse(nasButton.isSelected)
+            assertTrue(localButton.isSelected)
             assertEquals(ordinary.path, activity.currentPathForTest)
             assertEquals(anchor, (list.getItemAtPosition(list.firstVisiblePosition) as FileItem).file)
             assertEquals(offset, list.getChildAt(0).top)
@@ -304,7 +307,9 @@ class NasLocalDownloadPrivacyTest {
     }
 
     private fun assertNasSelected(activity: MainActivity) {
-        assertTrue(ReflectionHelpers.getField(activity, "isNasSourceSelected"))
+        assertTrue(activity.findViewById<View>(R.id.btnSourceNas).isSelected)
+        assertFalse(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.nasEmptyState).visibility)
     }
 
     private fun isSecure(activity: MainActivity): Boolean =
