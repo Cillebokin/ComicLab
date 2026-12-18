@@ -16,6 +16,9 @@
     <string name="nas_directory_password_required">此共享没有可用的已保存密码，请在NAS设置中重新保存密码</string>
     <string name="nas_enter_password">输入密码</string>
     <string name="nas_cache_entry_missing">NAS · 缓存已清理</string>
+    <string name="home_nas_cache_redownload">需重新下载</string>
+    <string name="home_nas_missing_subtitle">%1$s · %2$s</string>
+    <string name="home_nas_missing_subtitle_with_time">%1$s · %2$s · %3$s</string>
     <string name="nas_cache_source_unknown">请从原 NAS 目录重新打开这本漫画，以恢复下载入口</string>
     <string name="nas_cache_share_unavailable">原 NAS 共享不可用，请检查 NAS 设置</string>
     <string name="nas_cache_archive_updated">远端漫画已更新</string>

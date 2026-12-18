@@ -697,6 +697,417 @@ class MainActivityNavigationTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    fun ordinarySidePanelsRequireValidContractsAndIsolateUnlockedState() {
+        val root = temporaryFolder.newFolder("storage_ordinary_panel_${System.nanoTime()}")
+        val ordinaryDir = File(root, "ordinary").apply { check(mkdir()) }
+        val hiddenDir = File(root, "hidden").apply { check(mkdir()) }
+        val ordinaryBook = File(ordinaryDir, "pub.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+        val privateBook = File(hiddenDir, "priv.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, hiddenDir))
+
+        val share = com.example.comiclab.core.nas.NasShareProfile("s1", "NAS", "127.0.0.1", "comics", "u", false)
+        val missingEntry = com.example.comiclab.core.nas.NasDirectoryEntry("missing.cbz", "sub/missing.cbz", false, 64L, 1_700_000_000_000L)
+        val missingCache = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheFile(
+            com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheDirectory(context.cacheDir),
+            share,
+            missingEntry
+        ).apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04))
+            com.example.comiclab.core.nas.NasCachedArchiveStore.prepareForReading(context, this, share, missingEntry, downloaded = true)
+        }
+
+        ReadingHistoryStore.record(context, ordinaryBook)
+        ReadingHistoryStore.record(context, privateBook)
+        ReadingHistoryStore.record(context, missingCache)
+        FavoriteComicStore.record(context, ordinaryBook)
+        FavoriteComicStore.record(context, privateBook)
+        FavoriteComicStore.record(context, missingCache)
+        assertTrue(missingCache.delete())
+        FavoritePathStore.record(context, ordinaryDir)
+        FavoritePathStore.record(context, hiddenDir)
+
+        assertTrue(
+            context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+                .putString("current_path", root.path)
+                .putBoolean("storage_permission_prompted", true)
+                .commit()
+        )
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitDirectoryLoad(activity)
+            val panels = ReflectionHelpers.getField<SidePanelController>(activity, "sidePanelController")
+
+            // 1. Missing required parameters or isSourceValid() == false refuses to open panel.
+            panels.showReadingHistoryPanel(ordinaryOnly = true)
+            panels.showFavoriteComicsPanel(ordinaryOnly = true)
+            panels.showFavoritePathsPanel(ordinaryOnly = true)
+            assertNull(ReflectionHelpers.getField<Any?>(panels, "readingHistoryAdapter"))
+            assertNull(ReflectionHelpers.getField<Any?>(panels, "favoriteComicAdapter"))
+            assertNull(ReflectionHelpers.getField<Any?>(panels, "favoritePathAdapter"))
+
+            panels.showReadingHistoryPanel(
+                ordinaryOnly = true,
+                ordinaryItems = ReadingHistoryStore.items(context),
+                isSourceValid = { false },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = {},
+                isOrdinaryProgressAvailable = { true }
+            )
+            assertNull(ReflectionHelpers.getField<Any?>(panels, "readingHistoryAdapter"))
+            assertFalse(activity.findViewById<View>(R.id.readingHistoryScrim).visibility == View.VISIBLE)
+
+            // 2. While PrivacySessionManager.isUnlocked == true, ordinaryOnly panels filter out private items
+            //    and clear only verified ordinary items using FLAG_SECURE windows, preserving private store records.
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectoryLoad(activity)
+            assertTrue(PrivacySessionManager.isUnlocked)
+
+            var historyChangedCount = 0
+            val mixedHistory = ReadingHistoryStore.items(context)
+            panels.showReadingHistoryPanel(
+                ordinaryOnly = true,
+                ordinaryItems = mixedHistory,
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { historyChangedCount++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val historyPanel = checkNotNull(ShadowDialog.getLatestDialog())
+            assertTrue(historyPanel.isShowing)
+            assertTrue(checkNotNull(historyPanel.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            val historyAdapter = ReflectionHelpers.getField<Any>(panels, "readingHistoryAdapter")
+            val shownHistory = ReflectionHelpers.getField<List<ReadingHistoryStore.Item>>(historyAdapter, "items")
+            assertEquals(setOf(ordinaryBook, missingCache), shownHistory.map { it.file }.toSet())
+
+            assertTrue(historyPanel.findViewById<View>(R.id.btnClearReadingHistory).performClick())
+            val historyConfirm = ShadowDialog.getLatestDialog() as AlertDialog
+            assertTrue(checkNotNull(historyConfirm.window).attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+            assertTrue(historyConfirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, historyChangedCount)
+            assertEquals(listOf(privateBook), ReadingHistoryStore.items(context).map { it.file })
+
+            // Lock closes protected panel & clear confirmation immediately.
+            var favChangedCount = 0
+            panels.showFavoriteComicsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoriteComicStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { favChangedCount++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val favPanel = checkNotNull(ShadowDialog.getLatestDialog())
+            val favAdapter = ReflectionHelpers.getField<Any>(panels, "favoriteComicAdapter")
+            val shownFavs = ReflectionHelpers.getField<List<FavoriteComicStore.Item>>(favAdapter, "items")
+            assertEquals(setOf(ordinaryBook, missingCache), shownFavs.map { it.file }.toSet())
+            assertTrue(favPanel.findViewById<View>(R.id.btnClearFavoriteComics).performClick())
+            val favConfirm = ShadowDialog.getLatestDialog() as AlertDialog
+            assertTrue(favConfirm.isShowing)
+            PrivacySessionManager.lock()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(favConfirm.isShowing)
+            assertFalse(favPanel.isShowing)
+            assertEquals(3, FavoriteComicStore.items(context).size)
+
+            // Re-unlock and clear FavoriteComics & FavoritePaths in ordinaryOnly mode.
+            controller.pause().resume()
+            awaitDirectoryLoad(activity)
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectoryLoad(activity)
+            panels.showFavoriteComicsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoriteComicStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { favChangedCount++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val favPanel2 = checkNotNull(ShadowDialog.getLatestDialog())
+            assertTrue(favPanel2.findViewById<View>(R.id.btnClearFavoriteComics).performClick())
+            assertTrue((ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf(privateBook), FavoriteComicStore.items(context).map { it.file })
+
+            var pathChangedCount = 0
+            panels.showFavoritePathsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoritePathStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryDataChanged = { pathChangedCount++ }
+            )
+            val pathPanel = checkNotNull(ShadowDialog.getLatestDialog())
+            val pathAdapter = ReflectionHelpers.getField<Any>(panels, "favoritePathAdapter")
+            val shownPaths = ReflectionHelpers.getField<List<FavoritePathStore.Item>>(pathAdapter, "items")
+            assertEquals(listOf(ordinaryDir), shownPaths.map { it.directory })
+            assertTrue(pathPanel.findViewById<View>(R.id.btnClearFavoritePaths).performClick())
+            assertTrue((ShadowDialog.getLatestDialog() as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, pathChangedCount)
+            assertEquals(listOf(hiddenDir), FavoritePathStore.items(context).map { it.directory })
+        } finally {
+            controller.pause().stop().destroy()
+            ReadingHistoryStore.clear(context)
+            FavoriteComicStore.clear(context)
+            FavoritePathStore.clear(context)
+            PrivacyStore.privacyDirectories(context).forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
+            com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheDirectory(context.cacheDir).deleteRecursively()
+        }
+    }
+
+    @Test
+    fun ordinarySidePanelsCoalesceMutationsDismissalsAndProtectNewPanels() {
+        val root = temporaryFolder.newFolder("storage_coalesce_${System.nanoTime()}")
+        val bookA = File(root, "a.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+        val bookB = File(root, "b.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+        val dirA = File(root, "dirA").apply { check(mkdir()) }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+
+        ReadingHistoryStore.record(context, bookA)
+        ReadingHistoryStore.record(context, bookB)
+        FavoriteComicStore.record(context, bookA)
+        FavoriteComicStore.record(context, bookB)
+        FavoritePathStore.record(context, dirA)
+
+        assertTrue(
+            context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+                .putString("current_path", root.path)
+                .putBoolean("storage_permission_prompted", true)
+                .commit()
+        )
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitDirectoryLoad(activity)
+            val panels = ReflectionHelpers.getField<SidePanelController>(activity, "sidePanelController")
+
+            // 1. Closing History PopupWindow without mutations notifies once.
+            var histChanges = 0
+            panels.showReadingHistoryPanel(
+                ordinaryOnly = true,
+                ordinaryItems = ReadingHistoryStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { histChanges++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val popupA = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "readingHistoryPopupWindow"))
+            popupA.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, histChanges)
+
+            // 2. Opening History, deleting one non-last item, then dismissing merges into a single notification.
+            var histCoalesced = 0
+            panels.showReadingHistoryPanel(
+                ordinaryOnly = true,
+                ordinaryItems = ReadingHistoryStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { histCoalesced++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val histAdapter = ReflectionHelpers.getField<Any>(panels, "readingHistoryAdapter")
+            val histItem = ReflectionHelpers.getField<List<ReadingHistoryStore.Item>>(histAdapter, "items").first()
+            ReflectionHelpers.callInstanceMethod<Unit>(
+                histAdapter,
+                "removeItem",
+                ReflectionHelpers.ClassParameter.from(ReadingHistoryStore.Item::class.java, histItem)
+            )
+            assertEquals(1, histCoalesced)
+            panels.dismissSidePanels()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, histCoalesced)
+
+            // 3. Replacing FavoriteComics PopupWindow with FavoritePaths PopupWindow: stale dismiss listener
+            //    from the replaced PopupWindow must neither close FavoritePaths nor re-trigger its dismissal.
+            var comicReplacedChanges = 0
+            var pathKeepChanges = 0
+            panels.showFavoriteComicsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoriteComicStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { comicReplacedChanges++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val oldPopup = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "favoriteComicsPopupWindow"))
+            val oldDismissListener = ReflectionHelpers.getField<android.widget.PopupWindow.OnDismissListener>(oldPopup, "mOnDismissListener")
+
+            panels.showFavoritePathsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoritePathStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryDataChanged = { pathKeepChanges++ }
+            )
+            val newPopup = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "favoritePathsPopupWindow"))
+            assertTrue(newPopup.isShowing)
+            val changesAfterReplace = comicReplacedChanges
+
+            oldDismissListener.onDismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(newPopup.isShowing)
+            assertEquals(changesAfterReplace, comicReplacedChanges)
+            assertEquals(0, pathKeepChanges)
+
+            // Same coalescing & ProtectedPanel dismissal check while unlocked.
+            panels.dismissSidePanels()
+            assertEquals(1, pathKeepChanges)
+            assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
+            awaitDirectoryLoad(activity)
+            var protectedHistChanges = 0
+            panels.showReadingHistoryPanel(
+                ordinaryOnly = true,
+                ordinaryItems = ReadingHistoryStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { protectedHistChanges++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            checkNotNull(ShadowDialog.getLatestDialog()).dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, protectedHistChanges)
+        } finally {
+            controller.pause().stop().destroy()
+            ReadingHistoryStore.clear(context)
+            FavoriteComicStore.clear(context)
+            FavoritePathStore.clear(context)
+        }
+    }
+
+    @Test
+    fun ordinarySidePanelsVerifyAcceptedClicksAndCloseOnFailedDeleteOrClear() {
+        val root = temporaryFolder.newFolder("storage_click_fail_${System.nanoTime()}")
+        val folderA = File(root, "folderA").apply { check(mkdir()) }
+        val book = File(folderA, "comic.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val context = RuntimeEnvironment.getApplication()
+
+        ReadingHistoryStore.record(context, book)
+        FavoriteComicStore.record(context, book)
+        FavoritePathStore.record(context, folderA)
+
+        assertTrue(
+            context.getSharedPreferences("saf_prefs", Context.MODE_PRIVATE).edit()
+                .putString("current_path", root.path)
+                .putBoolean("storage_permission_prompted", true)
+                .commit()
+        )
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitDirectoryLoad(activity)
+            val panels = ReflectionHelpers.getField<SidePanelController>(activity, "sidePanelController")
+
+            // 1. Accepted history click closes panel and delivers callback WITHOUT close-refresh cancelling it.
+            val clickedHistory = mutableListOf<File>()
+            val jumpedHistory = mutableListOf<File>()
+            var historyRefreshCount = 0
+            panels.showReadingHistoryPanel(
+                ordinaryOnly = true,
+                ordinaryItems = ReadingHistoryStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = { clickedHistory.add(it.file) },
+                onOrdinaryJumpToPath = { jumpedHistory.add(it.file) },
+                onOrdinaryDataChanged = { historyRefreshCount++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val histAdapter = ReflectionHelpers.getField<Any>(panels, "readingHistoryAdapter")
+            val onHistClick = ReflectionHelpers.getField<(ReadingHistoryStore.Item) -> Unit>(histAdapter, "onItemClick")
+            val histSnapshot = ReflectionHelpers.getField<List<ReadingHistoryStore.Item>>(histAdapter, "items")
+            onHistClick(histSnapshot.single())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf(book), clickedHistory)
+            assertEquals(0, historyRefreshCount)
+
+            // 2. Accepted FavoriteComic jump-to-path delivers distinct jump callback without close-refresh.
+            var favJumpRefresh = 0
+            panels.showFavoriteComicsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoriteComicStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = { jumpedHistory.add(it.file) },
+                onOrdinaryDataChanged = { favJumpRefresh++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            val favAdapter = ReflectionHelpers.getField<Any>(panels, "favoriteComicAdapter")
+            val onFavJump = ReflectionHelpers.getField<(FavoriteComicStore.Item) -> Unit>(favAdapter, "onJumpToPath")
+            onFavJump(ReflectionHelpers.getField<List<FavoriteComicStore.Item>>(favAdapter, "items").single())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf(book), jumpedHistory)
+            assertEquals(0, favJumpRefresh)
+
+            // 3. Accepted FavoritePath click delivers directory callback without close-refresh.
+            val clickedPaths = mutableListOf<File>()
+            var pathRefresh = 0
+            panels.showFavoritePathsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoritePathStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = { clickedPaths.add(it.directory) },
+                onOrdinaryDataChanged = { pathRefresh++ }
+            )
+            val pathAdapter = ReflectionHelpers.getField<Any>(panels, "favoritePathAdapter")
+            val onPathClick = ReflectionHelpers.getField<(FavoritePathStore.Item) -> Unit>(pathAdapter, "onItemClick")
+            onPathClick(ReflectionHelpers.getField<List<FavoritePathStore.Item>>(pathAdapter, "items").single())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf(folderA), clickedPaths)
+            assertEquals(0, pathRefresh)
+
+            // 4. Failed Clear (target file is replaced before confirmation) shows Toast, closes stale panel, refreshes host.
+            var failedClearRefresh = 0
+            panels.showFavoriteComicsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoriteComicStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { failedClearRefresh++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            val popup = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "favoriteComicsPopupWindow"))
+            val btnClear = popup.contentView.findViewById<View>(R.id.btnClearFavoriteComics)
+            assertTrue(btnClear.performClick())
+            val confirmDialog = ShadowDialog.getLatestDialog() as AlertDialog
+            book.writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04, 0x01, 0x02))
+            org.robolectric.shadows.ShadowToast.reset()
+            assertTrue(confirmDialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(popup.isShowing)
+            assertEquals(1, failedClearRefresh)
+            assertEquals(
+                context.getString(R.string.favorite_comics_read_failed),
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+            )
+            assertEquals(1, FavoriteComicStore.items(context).size)
+        } finally {
+            controller.pause().stop().destroy()
+            ReadingHistoryStore.clear(context)
+            FavoriteComicStore.clear(context)
+            FavoritePathStore.clear(context)
+            PrivacyStore.privacyDirectories(context).forEach { PrivacyStore.removePrivacyDirectory(context, File(it)) }
+        }
+    }
 }
 
 @Implements(Environment::class)
