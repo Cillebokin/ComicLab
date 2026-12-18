@@ -1,6 +1,7 @@
 package com.example.comiclab.core.store
 
 import android.content.Context
+import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -83,10 +84,14 @@ object FavoritePathStore {
         checkNotNull(readStoredItems(context)) { context.getString(com.example.comiclab.R.string.favorite_paths_read_failed) }
     }
 
-    fun items(context: Context): List<Item> {
-        val storedItems = readStoredItems(context) ?: return emptyList()
+    fun items(context: Context): List<Item> = itemsOrNull(context).orEmpty()
+
+    internal fun itemsOrNull(context: Context, accept: ((File) -> Boolean)? = null): List<Item>? {
+        val storedItems = readStoredItems(context) ?: return null
+        if (accept != null && storedItems.size > MAX_FAVORITE_PATH_COUNT) return null
         val visibleItems = storedItems.mapNotNull { storedItem ->
             val directory = File(storedItem.path)
+            if (accept != null && !accept(directory)) return@mapNotNull null
             if (!directory.isDirectory) {
                 return@mapNotNull null
             }
@@ -100,6 +105,27 @@ object FavoritePathStore {
         return visibleItems
             .sortedBy { it.addedAt }
             .take(MAX_FAVORITE_PATH_COUNT)
+    }
+
+    @Synchronized
+    internal fun removeOrdinaryItem(
+        context: Context,
+        target: PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget,
+        expectedAddedAt: Long
+    ): Boolean {
+        val storedItems = readStoredItems(context) ?: return false
+        if (storedItems.size > MAX_FAVORITE_PATH_COUNT) return false
+        val path = target.directory.absolutePath
+        if (storedItems.none { it.path == path && it.addedAt == expectedAddedAt }) return false
+        if (!PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(context, target)) return false
+        val updatedItems = storedItems.filterNot { it.path == path && it.addedAt == expectedAddedAt }
+        if (updatedItems.isEmpty()) {
+            clear(context)
+        } else {
+            saveStoredItems(context, updatedItems)
+        }
+        val verified = readStoredItems(context) ?: return false
+        return verified.none { it.path == path && it.addedAt == expectedAddedAt }
     }
 
     fun isFavorite(context: Context, directory: File): Boolean {

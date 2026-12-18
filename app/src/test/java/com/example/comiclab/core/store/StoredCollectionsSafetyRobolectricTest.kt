@@ -1,12 +1,20 @@
 package com.example.comiclab.core.store
 
 import android.content.Context
+import com.example.comiclab.ShadowManageExternalStorage
+import com.example.comiclab.core.settings.ComicLabProgressFileVersion
+import com.example.comiclab.ui.privacy.PrivacyAccessGuard
+import com.example.comiclab.ui.privacy.PrivacySessionManager
 import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -18,9 +26,10 @@ import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowEnvironment
 
 @RunWith(ParameterizedRobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [ShadowManageExternalStorage::class])
 class StoredCollectionsSafetyRobolectricTest(private val kind: Kind) {
     enum class Kind(val preferences: String, val key: String, val limit: Int) {
         COMICS("favorite_comic_prefs", "favorite_comics", 100),
@@ -38,8 +47,21 @@ class StoredCollectionsSafetyRobolectricTest(private val kind: Kind) {
     private val context: Context = RuntimeEnvironment.getApplication()
     private val prefs get() = context.getSharedPreferences(kind.preferences, 0)
 
-    @Before fun reset() { prefs.edit().clear().commit() }
-    @After fun cleanUp() { prefs.edit().clear().commit() }
+    @Before fun reset() {
+        ShadowManageExternalStorage.allowed = true
+        PrivacySessionManager.lock()
+        PrivacySessionManager.consumePendingNormalRestorePath()
+        prefs.edit().clear().commit()
+        context.getSharedPreferences("privacy_prefs", 0).edit().clear().commit()
+    }
+
+    @After fun cleanUp() {
+        ShadowManageExternalStorage.allowed = true
+        PrivacySessionManager.lock()
+        PrivacySessionManager.consumePendingNormalRestorePath()
+        prefs.edit().clear().commit()
+        context.getSharedPreferences("privacy_prefs", 0).edit().clear().commit()
+    }
 
     private fun target(parent: File, name: String): File = when (kind) {
         Kind.PATHS -> File(parent, name).apply { check(mkdirs()) }
@@ -289,5 +311,289 @@ class StoredCollectionsSafetyRobolectricTest(private val kind: Kind) {
         val file = target(temporaryFolder.root, "valid")
         record(file)
         assertEquals(listOf(file.absolutePath), paths())
+    }
+
+    private fun itemsOrNull(accept: ((File) -> Boolean)? = null): List<File>? = when (kind) {
+        Kind.COMICS -> FavoriteComicStore.itemsOrNull(context, accept)?.map { it.file }
+        Kind.PATHS -> FavoritePathStore.itemsOrNull(context, accept)?.map { it.directory }
+        Kind.HISTORY -> ReadingHistoryStore.itemsOrNull(context, accept)?.map { it.file }
+    }
+
+    private fun ordinaryAccept(): (File) -> Boolean = when (kind) {
+        Kind.PATHS -> { dir -> PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, dir) }
+        else -> { file -> PrivacyAccessGuard.isOrdinaryBookPath(context, file) }
+    }
+
+    private fun removeOrdinary(targetFile: File, expectedTimestamp: Long, expectedVersion: ComicLabProgressFileVersion? = null): Boolean =
+        when (kind) {
+            Kind.COMICS -> {
+                val canonical = PrivacyStore.resolveCanonicalPath(targetFile)?.let(::File) ?: targetFile
+                FavoriteComicStore.removeOrdinaryItem(
+                    context,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        targetFile,
+                        canonical,
+                        expectedVersion ?: checkNotNull(ComicLabProgressFileVersion.read(targetFile))
+                    ),
+                    expectedTimestamp
+                )
+            }
+            Kind.HISTORY -> {
+                val canonical = PrivacyStore.resolveCanonicalPath(targetFile)?.let(::File) ?: targetFile
+                ReadingHistoryStore.removeOrdinaryItem(
+                    context,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        targetFile,
+                        canonical,
+                        expectedVersion ?: checkNotNull(ComicLabProgressFileVersion.read(targetFile))
+                    ),
+                    expectedTimestamp
+                )
+            }
+            Kind.PATHS -> {
+                val canonical = PrivacyStore.resolveCanonicalPath(targetFile)?.let(::File) ?: targetFile
+                FavoritePathStore.removeOrdinaryItem(
+                    context,
+                    PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(targetFile, canonical),
+                    expectedTimestamp
+                )
+            }
+        }
+
+    private fun timestampForIndex(index: Int): Long = if (kind == Kind.HISTORY) 200L + index else 100L + index
+
+    @Test fun itemsOrNullDistinguishesMissingEmptyAndCorruptWithoutRewriting() {
+        assertEquals(emptyList<File>(), itemsOrNull(ordinaryAccept()))
+        assertNull(raw())
+
+        seed("[]")
+        assertEquals(emptyList<File>(), itemsOrNull(ordinaryAccept()))
+        assertEquals("[]", raw())
+
+        val malformed = "[{\"path\":\"/broken"
+        seed(malformed)
+        assertNull(itemsOrNull(ordinaryAccept()))
+        assertNull(itemsOrNull())
+        assertTrue(paths().isEmpty())
+        assertEquals(malformed, raw())
+    }
+
+    @Test fun ordinaryPredicateRunsBeforeFilesystemAttributeProbing() {
+        val storageRoot = temporaryFolder.newFolder("probe-order")
+        ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
+        val deferred = when (kind) {
+            Kind.PATHS -> File(storageRoot, "created-during-accept")
+            else -> File(storageRoot, "created-during-accept.cbz")
+        }
+        assertFalse(deferred.exists())
+        seed(json(deferred))
+
+        // If Store checked isFile/isDirectory/ReaderFileDetector before calling accept,
+        // deferred would be discarded while absent. Creating it inside accept proves accept runs first.
+        val createdInsidePredicate = AtomicBoolean(false)
+        val accepted = itemsOrNull { candidate ->
+            if (candidate.absolutePath == deferred.absolutePath && createdInsidePredicate.compareAndSet(false, true)) {
+                if (kind == Kind.PATHS) check(candidate.mkdirs()) else candidate.writeBytes(byteArrayOf(1, 2, 3))
+                true
+            } else {
+                false
+            }
+        }
+        assertEquals(listOf(deferred), accepted)
+
+        val rejectedExisting = target(storageRoot, "rejected-existing")
+        seed(json(rejectedExisting))
+        assertEquals(emptyList<File>(), itemsOrNull { false })
+    }
+
+    @Test fun ordinaryDomainRejectsPrivateEvenWhenUnlockedAndRejectsExternalWhenRevoked() {
+        val storageRoot = temporaryFolder.newFolder("domain-isolation")
+        ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
+        val ordinaryDir = File(storageRoot, "ordinary").apply { check(mkdirs()) }
+        val privateDir = File(storageRoot, "private").apply { check(mkdirs()) }
+        val ordinaryItem = if (kind == Kind.PATHS) ordinaryDir else target(ordinaryDir, "public")
+        val privateItem = if (kind == Kind.PATHS) privateDir else target(privateDir, "secret")
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, privateDir))
+        val original = json(ordinaryItem, privateItem)
+        seed(original)
+
+        // Unlock privacy space; ordinary domain must still hide and refuse removing private items.
+        assertTrue(PrivacySessionManager.enterPrivacySpace(ordinaryDir.absolutePath, PrivacySessionManager.sessionEpoch))
+        assertTrue(PrivacySessionManager.isUnlocked)
+        assertEquals(listOf(ordinaryItem), itemsOrNull(ordinaryAccept()))
+        val privateCanonical = File(checkNotNull(PrivacyStore.resolveCanonicalPath(privateItem)))
+        val privateRejected = when (kind) {
+            Kind.PATHS -> FavoritePathStore.removeOrdinaryItem(
+                context,
+                PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(privateItem, privateCanonical),
+                timestampForIndex(1)
+            )
+            Kind.COMICS -> FavoriteComicStore.removeOrdinaryItem(
+                context,
+                PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                    privateItem,
+                    privateCanonical,
+                    checkNotNull(ComicLabProgressFileVersion.read(privateItem))
+                ),
+                timestampForIndex(1)
+            )
+            Kind.HISTORY -> ReadingHistoryStore.removeOrdinaryItem(
+                context,
+                PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                    privateItem,
+                    privateCanonical,
+                    checkNotNull(ComicLabProgressFileVersion.read(privateItem))
+                ),
+                timestampForIndex(1)
+            )
+        }
+        assertFalse(privateRejected)
+        assertEquals(original, raw())
+
+        // Revoke MANAGE_EXTERNAL_STORAGE: external items must be rejected without probing and removal must fail.
+        ShadowManageExternalStorage.allowed = false
+        assertEquals(emptyList<File>(), itemsOrNull(ordinaryAccept()))
+        assertFalse(removeOrdinary(ordinaryItem, timestampForIndex(0)))
+        assertEquals(original, raw())
+    }
+
+    @Test fun ordinaryReadAndRemovalRespectExactLimitAndRejectOverLimitTailPrivacy() {
+        val storageRoot = temporaryFolder.newFolder("limit-safety")
+        ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
+        val ordinaryDir = File(storageRoot, "ordinary").apply { check(mkdirs()) }
+        val privateDir = File(storageRoot, "private").apply { check(mkdirs()) }
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, privateDir))
+
+        // Exactly at limit: read and targeted removal both succeed.
+        val atLimit = (0 until kind.limit).map { index ->
+            if (kind == Kind.PATHS) File(ordinaryDir, "dir-$index").apply { check(mkdirs()) }
+            else target(ordinaryDir, "book-$index")
+        }
+        seed(json(*atLimit.toTypedArray()))
+        val loadedAtLimit = itemsOrNull(ordinaryAccept())
+        assertNotNull(loadedAtLimit)
+        assertEquals(kind.limit, loadedAtLimit!!.size)
+        assertTrue(removeOrdinary(atLimit.first(), timestampForIndex(0)))
+        assertEquals(kind.limit - 1, JSONArray(raw()).length())
+
+        // Limit + 2 with private tail: ordinary itemsOrNull returns null and removeOrdinaryItem refuses without changing JSON.
+        val overLimit = (0 until kind.limit + 1).map { index ->
+            if (kind == Kind.PATHS) File(ordinaryDir, "over-$index").apply { check(mkdirs()) }
+            else target(ordinaryDir, "over-book-$index")
+        } + (if (kind == Kind.PATHS) privateDir else target(privateDir, "tail-secret"))
+        val overJson = json(*overLimit.toTypedArray())
+        seed(overJson)
+        assertNull(itemsOrNull(ordinaryAccept()))
+        assertFalse(removeOrdinary(overLimit.first(), timestampForIndex(0)))
+        assertEquals(overJson, raw())
+
+        // Valid at display time (at limit), then over limit before removal commit: removal refuses and preserves JSON.
+        val beforeCommit = atLimit.toList()
+        val displaySnapshotVersion = if (kind == Kind.PATHS) null else ComicLabProgressFileVersion.read(beforeCommit.first())
+        val overAfterDisplay = json(*(beforeCommit + listOf(target(privateDir, "injected-tail"))).toTypedArray())
+        seed(overAfterDisplay)
+        assertFalse(removeOrdinary(beforeCommit.first(), timestampForIndex(0), displaySnapshotVersion))
+        assertEquals(overAfterDisplay, raw())
+    }
+
+    @Test fun ordinaryRemovalRejectsIdentityDriftAndInvalidPathsAndSucceedsWhenUnchanged() {
+        val storageRoot = temporaryFolder.newFolder("identity-removal")
+        ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
+        val ordinaryDir = File(storageRoot, "ordinary").apply { check(mkdirs()) }
+        val first = target(ordinaryDir, "first")
+        val second = target(ordinaryDir, "second")
+        val original = json(first, second)
+        seed(original)
+
+        if (kind == Kind.PATHS) {
+            val capturedCanonical = File(checkNotNull(PrivacyStore.resolveCanonicalPath(first)))
+            // Wrong addedAt rejected
+            assertFalse(FavoritePathStore.removeOrdinaryItem(
+                context,
+                PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(first, capturedCanonical),
+                timestampForIndex(99)
+            ))
+            assertEquals(original, raw())
+
+            // Directory replaced with a file or disappeared -> rejected
+            assertTrue(first.deleteRecursively())
+            assertTrue(first.writeText("not-a-dir").let { first.isFile })
+            assertFalse(FavoritePathStore.removeOrdinaryItem(
+                context,
+                PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(first, capturedCanonical),
+                timestampForIndex(0)
+            ))
+            assertEquals(original, raw())
+
+            // Directory symlink/target drift rejected (or simulated canonical target mismatch)
+            assertTrue(first.delete())
+            assertTrue(first.mkdirs())
+            val otherTarget = File(ordinaryDir, "other-target").apply { check(mkdirs()) }
+            val otherCanonical = File(checkNotNull(PrivacyStore.resolveCanonicalPath(otherTarget)))
+            assertFalse(FavoritePathStore.removeOrdinaryItem(
+                context,
+                PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(first, otherCanonical),
+                timestampForIndex(0)
+            ))
+            assertEquals(original, raw())
+
+            // Try real symbolic link retarget if OS allows creating symlinks without admin
+            val symlinkDir = File(ordinaryDir, "symlink-dir")
+            val targetA = File(ordinaryDir, "target-a").apply { check(mkdirs()) }
+            val targetB = File(ordinaryDir, "target-b").apply { check(mkdirs()) }
+            val symlinkCreated = runCatching {
+                Files.createSymbolicLink(symlinkDir.toPath(), targetA.toPath())
+            }.isSuccess
+            if (symlinkCreated) {
+                val symlinkJson = json(symlinkDir, second)
+                seed(symlinkJson)
+                val canonicalA = File(checkNotNull(PrivacyStore.resolveCanonicalPath(symlinkDir)))
+                assertTrue(Files.deleteIfExists(symlinkDir.toPath()))
+                Files.createSymbolicLink(symlinkDir.toPath(), targetB.toPath())
+                assertFalse(FavoritePathStore.removeOrdinaryItem(
+                    context,
+                    PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(symlinkDir, canonicalA),
+                    timestampForIndex(0)
+                ))
+                assertEquals(symlinkJson, raw())
+                seed(original)
+            }
+
+            // Unchanged directory succeeds and disappears upon re-read
+            assertTrue(removeOrdinary(first, timestampForIndex(0)))
+            assertEquals(listOf(second.absolutePath), JSONArray(raw()).let { arr ->
+                (0 until arr.length()).map { arr.getJSONObject(it).getString("path") }
+            })
+        } else {
+            val capturedVersion = checkNotNull(ComicLabProgressFileVersion.read(first))
+            // Wrong timestamp rejected
+            assertFalse(removeOrdinary(first, timestampForIndex(99), capturedVersion))
+            assertEquals(original, raw())
+
+            // File modified (version changed) -> rejected
+            first.writeBytes(byteArrayOf(9, 8, 7, 6))
+            assertFalse(removeOrdinary(first, timestampForIndex(0), capturedVersion))
+            assertEquals(original, raw())
+
+            // Missing regular file (version unreadable) -> rejected
+            assertTrue(first.delete())
+            assertFalse(removeOrdinary(first, timestampForIndex(0), capturedVersion))
+            assertEquals(original, raw())
+
+            // Restore and verify unchanged regular book succeeds
+            first.writeBytes(byteArrayOf(1, 2, 3))
+            assertTrue(removeOrdinary(first, timestampForIndex(0)))
+            val remaining = JSONArray(raw())
+            assertEquals(1, remaining.length())
+            assertEquals(second.absolutePath, remaining.getJSONObject(0).getString("path"))
+        }
+
+        // Reject virtual root, relative path, and dot segments in ordinary guards
+        assertFalse(PrivacyAccessGuard.isOrdinaryBookPath(context, File(PrivacyAccessGuard.PRIVACY_VIRTUAL_ROOT_PATH)))
+        assertFalse(PrivacyAccessGuard.isOrdinaryBookPath(context, File("relative/book.cbz")))
+        assertFalse(PrivacyAccessGuard.isOrdinaryBookPath(context, File(ordinaryDir, "../ordinary/second.cbz")))
+        assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, File(PrivacyAccessGuard.PRIVACY_VIRTUAL_ROOT_PATH)))
+        assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, File("relative/dir")))
+        assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, File(ordinaryDir, "./sub")))
     }
 }

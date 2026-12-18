@@ -3,6 +3,7 @@ package com.example.comiclab.core.store
 import com.example.comiclab.ebook.ReaderFileDetector
 import com.example.comiclab.core.nas.NasCachedArchiveStore
 import com.example.comiclab.core.settings.ComicLabProgressFileVersion
+import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
@@ -95,10 +96,14 @@ object FavoriteComicStore {
         checkNotNull(readStoredItems(context)) { context.getString(com.example.comiclab.R.string.favorite_comics_read_failed) }
     }
 
-    fun items(context: Context): List<Item> {
-        val storedItems = readStoredItems(context) ?: return emptyList()
+    fun items(context: Context): List<Item> = itemsOrNull(context).orEmpty()
+
+    internal fun itemsOrNull(context: Context, accept: ((File) -> Boolean)? = null): List<Item>? {
+        val storedItems = readStoredItems(context) ?: return null
+        if (accept != null && storedItems.size > MAX_FAVORITE_COMIC_COUNT) return null
         val visibleItems = storedItems.mapNotNull { storedItem ->
             val file = File(storedItem.path)
+            if (accept != null && !accept(file)) return@mapNotNull null
             if (!ReaderFileDetector.isSupported(file) && !NasCachedArchiveStore.isMissingCacheFile(context, file)) {
                 return@mapNotNull null
             }
@@ -114,6 +119,27 @@ object FavoriteComicStore {
         return visibleItems
             .sortedBy { it.addedAt }
             .take(MAX_FAVORITE_COMIC_COUNT)
+    }
+
+    @Synchronized
+    internal fun removeOrdinaryItem(
+        context: Context,
+        target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
+        expectedAddedAt: Long
+    ): Boolean {
+        val storedItems = readStoredItems(context) ?: return false
+        if (storedItems.size > MAX_FAVORITE_COMIC_COUNT) return false
+        val path = target.file.absolutePath
+        if (storedItems.none { it.path == path && it.addedAt == expectedAddedAt }) return false
+        if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, target)) return false
+        val updatedItems = storedItems.filterNot { it.path == path && it.addedAt == expectedAddedAt }
+        if (updatedItems.isEmpty()) {
+            clear(context)
+        } else {
+            saveStoredItems(context, updatedItems)
+        }
+        val verified = readStoredItems(context) ?: return false
+        return verified.none { it.path == path && it.addedAt == expectedAddedAt }
     }
 
     fun isFavorite(context: Context, file: File): Boolean {

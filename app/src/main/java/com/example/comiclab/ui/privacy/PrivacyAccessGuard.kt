@@ -3,15 +3,129 @@ package com.example.comiclab.ui.privacy
 import android.content.Context
 import android.os.Environment
 import com.example.comiclab.R
-import com.example.comiclab.core.store.BookcaseFolderPaths
 import com.example.comiclab.core.nas.NasCachedArchiveStore
 import com.example.comiclab.core.nas.NasShareArchiveDownloader
+import com.example.comiclab.core.settings.ComicLabProgressFileVersion
+import com.example.comiclab.core.store.BookcaseFolderPaths
 import com.example.comiclab.core.store.PrivacyStore
+import com.example.comiclab.ebook.ReaderFileDetector
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Paths
 
 internal object PrivacyAccessGuard {
     const val PRIVACY_VIRTUAL_ROOT_PATH = "__comiclab_privacy_root__"
+
+    enum class OrdinaryBookDomain {
+        LOCAL,
+        NAS_CACHE
+    }
+
+    data class OrdinaryBookResolution(
+        val canonicalTarget: File,
+        val domain: OrdinaryBookDomain
+    )
+
+    sealed interface OrdinaryBookRemovalTarget {
+        val file: File
+        val canonicalTarget: File
+
+        data class RegularFile(
+            override val file: File,
+            override val canonicalTarget: File,
+            val fileVersion: ComicLabProgressFileVersion
+        ) : OrdinaryBookRemovalTarget
+
+        data class MissingNasCache(
+            override val file: File,
+            override val canonicalTarget: File
+        ) : OrdinaryBookRemovalTarget
+    }
+
+    data class OrdinaryDirectoryRemovalTarget(
+        val directory: File,
+        val canonicalTarget: File
+    )
+
+    fun isOrdinaryBookPath(context: Context, file: File): Boolean =
+        resolveOrdinaryBook(context, file) != null
+
+    fun isOrdinaryLocalDirectoryPath(context: Context, directory: File): Boolean =
+        resolveOrdinaryLocalDirectory(context, directory) != null
+
+    fun resolveOrdinaryBook(context: Context, file: File): OrdinaryBookResolution? {
+        if (!isValidOrdinaryCandidatePath(file.path)) return null
+        if (NasCachedArchiveStore.isCacheFile(context, file)) {
+            val target = resolveOrdinaryNasCacheBook(context, file) ?: return null
+            return OrdinaryBookResolution(target, OrdinaryBookDomain.NAS_CACHE)
+        }
+        if (!Environment.isExternalStorageManager()) return null
+        val target = resolveLocalPathInMode(context, file, inPrivacySpace = false) ?: return null
+        val cacheRoot = canonicalFile(NasShareArchiveDownloader.cacheDirectory(context.cacheDir))
+        if (cacheRoot != null && isUnderRoot(target, cacheRoot)) return null
+        return OrdinaryBookResolution(target, OrdinaryBookDomain.LOCAL)
+    }
+
+    fun resolveOrdinaryLocalDirectory(context: Context, directory: File): File? {
+        if (!Environment.isExternalStorageManager()) return null
+        if (!isValidOrdinaryCandidatePath(directory.path)) return null
+        val target = resolveLocalPathInMode(context, directory, inPrivacySpace = false) ?: return null
+        val cacheRoot = canonicalFile(NasShareArchiveDownloader.cacheDirectory(context.cacheDir))
+        if (cacheRoot != null && isUnderRoot(target, cacheRoot)) return null
+        return target
+    }
+
+    fun verifyOrdinaryBookForRemoval(context: Context, target: OrdinaryBookRemovalTarget): Boolean {
+        val resolved = resolveOrdinaryBook(context, target.file) ?: return false
+        if (resolved.canonicalTarget != target.canonicalTarget) return false
+        return when (target) {
+            is OrdinaryBookRemovalTarget.RegularFile -> {
+                ComicLabProgressFileVersion.read(target.file) == target.fileVersion &&
+                    ReaderFileDetector.isSupported(target.file)
+            }
+            is OrdinaryBookRemovalTarget.MissingNasCache -> {
+                resolved.domain == OrdinaryBookDomain.NAS_CACHE &&
+                    NasCachedArchiveStore.isMissingCacheFile(context, target.file)
+            }
+        }
+    }
+
+    fun verifyOrdinaryDirectoryForRemoval(
+        context: Context,
+        target: OrdinaryDirectoryRemovalTarget
+    ): Boolean {
+        val resolved = resolveOrdinaryLocalDirectory(context, target.directory) ?: return false
+        return resolved == target.canonicalTarget && target.directory.isDirectory
+    }
+
+    private fun isValidOrdinaryCandidatePath(path: String): Boolean {
+        if (path.isBlank() || path == PRIVACY_VIRTUAL_ROOT_PATH || '\u0000' in path) return false
+        if (!File(path).isAbsolute) return false
+        if (path.split('/', '\\').any { it == "." || it == ".." }) return false
+        return runCatching { Paths.get(path) }.isSuccess
+    }
+
+    private fun resolveOrdinaryNasCacheBook(context: Context, file: File): File? {
+        if (!isValidOrdinaryCandidatePath(file.path) || !NasCachedArchiveStore.isCacheFile(context, file)) {
+            return null
+        }
+        val cacheDirectory = NasShareArchiveDownloader.cacheDirectory(context.cacheDir)
+        val cacheRoot = canonicalFile(cacheDirectory) ?: return null
+        val target = canonicalFile(file) ?: return null
+        if (!isUnderRoot(target, cacheRoot) || target == cacheRoot) return null
+        val relative = cacheRoot.toPath().relativize(target.toPath())
+        if (relative.nameCount != 2) return null
+        val reconstructed = File(cacheDirectory, relative.toString())
+        if (!NasCachedArchiveStore.isCacheFile(context, reconstructed)) return null
+        val rawFile = file.absoluteFile
+        if (rawFile.parentFile?.name != relative.getName(0).toString() ||
+            rawFile.name != relative.getName(1).toString()
+        ) {
+            return null
+        }
+        if (PrivacyStore.isCanonicalPathUnderPrivacyDirectory(context, target.path)) return null
+        return target
+    }
 
     fun canAccessPath(context: Context, path: String): Boolean {
         if (path == PRIVACY_VIRTUAL_ROOT_PATH) return PrivacySessionManager.isUnlocked
