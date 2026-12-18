@@ -184,7 +184,11 @@ class FavoriteComicAdapter internal constructor(
                     holder.tvName.text = file.name
                     val subtitle = formatOrdinaryMissingNasSubtitle(context, item.addedAt)
                     holder.tvPath.text = subtitle
-                    holder.content.contentDescription = "${file.name}, $subtitle"
+                    holder.content.contentDescription = context.getString(
+                        R.string.home_a11y_book_summary,
+                        file.name,
+                        subtitle
+                    )
                     holder.progress.tag = null
                     holder.progress.visibility = View.GONE
                     holder.progress.max = 1

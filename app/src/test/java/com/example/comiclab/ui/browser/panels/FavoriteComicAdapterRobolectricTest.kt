@@ -134,7 +134,10 @@ class FavoriteComicAdapterRobolectricTest {
                 val timedSub = "${localized.getString(R.string.source_nas)} · ${localized.getString(R.string.today)} · $expectedRedownload"
                 assertEquals(missingFile.name, holder.tvName.text.toString())
                 assertEquals(timedSub, holder.tvPath.text.toString())
-                assertEquals("${missingFile.name}, $timedSub", holder.content.contentDescription.toString())
+                assertEquals(
+                    localized.getString(R.string.home_a11y_book_summary, missingFile.name, timedSub),
+                    holder.content.contentDescription.toString()
+                )
                 assertEquals(android.view.View.GONE, holder.progress.visibility)
                 org.junit.Assert.assertNull(holder.imgCover.tag)
 
@@ -202,10 +205,12 @@ class FavoriteComicAdapterRobolectricTest {
             val hTxt = adapter.createViewHolder(parent, 0)
             adapter.onBindViewHolder(hTxt, 0)
             assertEquals(R.drawable.file_txt_streamline_core, org.robolectric.Shadows.shadowOf(hTxt.imgCover.drawable).createdFromResId)
+            assertEquals(themedActivity.getString(R.string.ebook_cover), hTxt.imgCover.contentDescription.toString())
 
             val hMobi = adapter.createViewHolder(parent, 0)
             adapter.onBindViewHolder(hMobi, 1)
             assertEquals(R.drawable.ic_lucide_file, org.robolectric.Shadows.shadowOf(hMobi.imgCover.drawable).createdFromResId)
+            assertEquals(themedActivity.getString(R.string.ebook_cover), hMobi.imgCover.contentDescription.toString())
 
             // Non-last delete removes txt while keeping mobi, book, and privBook intact.
             org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(

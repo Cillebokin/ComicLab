@@ -595,5 +595,24 @@ class StoredCollectionsSafetyRobolectricTest(private val kind: Kind) {
         assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, File(PrivacyAccessGuard.PRIVACY_VIRTUAL_ROOT_PATH)))
         assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, File("relative/dir")))
         assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, File(ordinaryDir, "./sub")))
+
+        // Outbound symlink placed inside a privacy directory targeting an ordinary public file/dir must be rejected.
+        val hiddenDir = File(storageRoot, "hidden-vault").apply { check(mkdirs()) }
+        val publicFile = File(ordinaryDir, "public-target.cbz").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val publicDir = File(ordinaryDir, "public-folder").apply { check(mkdirs()) }
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, hiddenDir))
+        val outBookLink = File(hiddenDir, "outbound.cbz")
+        val outDirLink = File(hiddenDir, "outbound-dir")
+        val bookLinkCreated = runCatching { Files.createSymbolicLink(outBookLink.toPath(), publicFile.toPath()) }.isSuccess
+        val dirLinkCreated = runCatching { Files.createSymbolicLink(outDirLink.toPath(), publicDir.toPath()) }.isSuccess
+        assertTrue(PrivacySessionManager.enterPrivacySpace(ordinaryDir.absolutePath, PrivacySessionManager.sessionEpoch))
+        if (bookLinkCreated) {
+            assertFalse(PrivacyAccessGuard.isOrdinaryBookPath(context, outBookLink))
+            assertNull(PrivacyAccessGuard.resolveOrdinaryBook(context, outBookLink))
+        }
+        if (dirLinkCreated) {
+            assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, outDirLink))
+            assertNull(PrivacyAccessGuard.resolveOrdinaryLocalDirectory(context, outDirLink))
+        }
     }
 }

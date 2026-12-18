@@ -131,11 +131,12 @@ internal fun bindOrdinaryPanelProgressBar(
         return
     }
 
-    if (NasCachedArchiveStore.isCacheFile(context, file) &&
-        !ReaderProgressStore.hasSavedReadingProgress(context, file) &&
-        NasCachedArchiveStore.expectedProgressTimestamp(context, file) != null
-    ) {
-        return
+    if (NasCachedArchiveStore.isCacheFile(context, file)) {
+        val hideUnalignedNasProgress = runCatching {
+            !ReaderProgressStore.hasSavedReadingProgress(context, file) &&
+                NasCachedArchiveStore.expectedProgressTimestamp(context, file) != null
+        }.getOrDefault(true)
+        if (hideUnalignedNasProgress) return
     }
 
     val total = runCatching { ReaderProgressStore.savedTotalPageCount(context, file) }.getOrNull()
@@ -152,6 +153,7 @@ internal fun bindOrdinaryPanelProgressBar(
 
 internal fun bindOrdinaryEbookIcon(context: Context, imgCover: ImageView, file: File) {
     imgCover.tag = null
+    imgCover.contentDescription = context.getString(R.string.ebook_cover)
     imgCover.scaleType = ImageView.ScaleType.CENTER_INSIDE
     imgCover.imageTintList = AppCompatResources.getColorStateList(context, R.color.comiclab_icon)
     imgCover.setImageResource(
@@ -1003,6 +1005,13 @@ internal class SidePanelController(
             dialog.show()
         }
     }
+
+    internal fun hasActivePanel(): Boolean =
+        activeSession != null ||
+            protectedPanel?.dialog?.isShowing == true ||
+            readingHistoryPopupWindow?.isShowing == true ||
+            favoritePathsPopupWindow?.isShowing == true ||
+            favoriteComicsPopupWindow?.isShowing == true
 
     internal fun dismissSidePanels() {
         val currentSession = activeSession

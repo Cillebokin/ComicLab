@@ -406,4 +406,35 @@ class NasCacheRecoveryRobolectricTest {
         )
         assertNotNull(NasCachedArchiveStore.source(context, fileV1))
     }
+
+    @Test
+    fun reconcileOfflineTimestampChecksCancellationRightBeforeWrite() {
+        val app = RuntimeEnvironment.getApplication()
+        val cacheRoot = NasShareArchiveDownloader.cacheDirectory(app.cacheDir)
+        val share = NasShareProfile("s1", "NAS", "10.0.0.1", "comics", "u", false)
+        val entry = NasDirectoryEntry("book.cbz", "sub/book.cbz", false, 4L, 1_710_000_000_000L)
+        val cached = NasShareArchiveDownloader.cacheFile(cacheRoot, share, entry).apply {
+            parentFile?.mkdirs()
+            writeText("same")
+        }
+        val expectedTime = 1_720_000_000_000L
+        assertTrue(cached.setLastModified(expectedTime))
+        assertTrue(ReaderProgressStore.prepareSave(app, cached, 1, 0, totalCount = 5).commit())
+        val skewedTime = 1_730_000_000_000L
+        assertTrue(cached.setLastModified(skewedTime))
+        val snapshot = checkNotNull(ComicLabProgressFileVersion.read(cached))
+        val canonical = checkNotNull(PrivacyStore.resolveCanonicalPath(cached)?.let(::File))
+
+        // 1st check: outside lock; 2nd check: inside lock before verify; 3rd check: immediately before alignTimestampLocked.
+        val activeCalls = AtomicInteger(0)
+        val result = NasCachedArchiveStore.reconcileOfflineTimestampForReading(
+            context = app,
+            file = cached,
+            expectedCanonicalTarget = canonical,
+            expectedVersion = snapshot,
+            isActive = { activeCalls.incrementAndGet() <= 2 }
+        )
+        assertEquals(NasCachedArchiveStore.OfflineTimestampResult.Cancelled, result)
+        assertEquals(skewedTime, cached.lastModified())
+    }
 }

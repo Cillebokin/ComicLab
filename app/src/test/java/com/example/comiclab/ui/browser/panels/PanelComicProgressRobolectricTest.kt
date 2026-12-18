@@ -344,4 +344,40 @@ class PanelComicProgressRobolectricTest {
             com.example.comiclab.ShadowManageExternalStorage.allowed = true
         }
     }
+
+    @Test
+    fun corruptReaderPrefsOnNasCacheHidesProgressWithoutCrashing() {
+        val context = RuntimeEnvironment.getApplication()
+        val cacheRoot = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheDirectory(context.cacheDir)
+        val share = com.example.comiclab.core.nas.NasShareProfile("s1", "NAS", "10.0.0.1", "comics", "u", false)
+        val entry = com.example.comiclab.core.nas.NasDirectoryEntry("corrupt_nas.cbz", "corrupt_nas.cbz", false, 8L, 1_700_000_000_000L)
+        val nasFile = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheFile(cacheRoot, share, entry).apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        }
+        try {
+            com.example.comiclab.core.nas.NasCachedArchiveStore.prepareForReading(context, nasFile, share, entry, downloaded = true)
+            val readerPrefs = context.getSharedPreferences("reader_prefs", android.content.Context.MODE_PRIVATE)
+            val keyPrefix = "${nasFile.absolutePath}:${nasFile.length()}:${nasFile.lastModified()}"
+            readerPrefs.edit()
+                .putInt("${keyPrefix}:position", 999)
+                .putInt("${keyPrefix}:offset", 999)
+                .commit()
+
+            val bar = ProgressBar(context)
+            bar.visibility = android.view.View.VISIBLE
+            bindOrdinaryPanelProgressBar(
+                context = context,
+                file = nasFile,
+                progressBar = bar,
+                fallbackMangaTotalCount = 10,
+                progressAvailable = true
+            )
+            assertEquals(android.view.View.GONE, bar.visibility)
+        } finally {
+            context.getSharedPreferences("reader_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("nas_cached_archive_sources", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+            cacheRoot.deleteRecursively()
+        }
+    }
 }

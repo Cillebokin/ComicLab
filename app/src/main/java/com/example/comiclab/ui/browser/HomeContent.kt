@@ -17,6 +17,8 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.view.doOnNextLayout
+import androidx.core.view.doOnPreDraw
 import androidx.core.widget.NestedScrollView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -199,6 +201,7 @@ internal class HomeContent(
     private val favoritesAdapter = HomeBookShelfAdapter(HomeBookSection.FAVORITES)
 
     private var isShowing = false
+    private var displayedForCapture = false
     private var destroyed = false
     private var listenersRegistered = false
     private var displayGeneration = 0
@@ -234,6 +237,9 @@ internal class HomeContent(
         listRecent.adapter = recentAdapter
         listFavorites.layoutManager = favoritesLayoutManager
         listFavorites.adapter = favoritesAdapter
+        setAllActionEnabled(btnRecentAll, false)
+        setAllActionEnabled(btnFavoritesAll, false)
+        setAllActionEnabled(btnPathsAll, false)
 
         btnGrantPermission.setOnClickListener {
             if (!isOperational()) return@setOnClickListener
@@ -298,6 +304,10 @@ internal class HomeContent(
     }
 
     fun onStop() {
+        if (!isShowing && activeContextMenu == null && runningSnapshot == null) {
+            unregisterProgressListeners()
+            return
+        }
         captureScrollAnchors()
         concealInternal(clearAnchors = false)
         isShowing = false
@@ -357,6 +367,7 @@ internal class HomeContent(
     }
 
     private fun concealInternal(clearAnchors: Boolean) {
+        displayedForCapture = false
         displayGeneration++
         pendingRefresh = false
         cancelRunningSnapshot()
@@ -366,6 +377,9 @@ internal class HomeContent(
         coverTasks?.close()
         coverTasks = null
         loadingCoverKeys.clear()
+        coverCache.evictAll()
+        pageCounts.evictAll()
+        failedCovers.clear()
         clearDisplayedContent(clearAnchors)
     }
 
@@ -376,12 +390,8 @@ internal class HomeContent(
         running.future?.cancel(false)
     }
 
-    private fun clearDisplayedContent(clearAnchors: Boolean) {
+    private fun clearHeroBinding() {
         heroEntry = null
-        historySectionData = SectionData.Success(emptyList())
-        favoriteSectionData = SectionData.Success(emptyList())
-        pathSectionData = SectionData.Success(emptyList())
-
         cancelCoverBind(imgHeroCover)
         layoutHeroContent.visibility = View.GONE
         layoutHeroContent.contentDescription = null
@@ -395,6 +405,14 @@ internal class HomeContent(
         tvHeroProgressText.text = ""
         tvHeroProgressText.visibility = View.GONE
         hideFileReadingProgressBar(progressHero)
+    }
+
+    private fun clearDisplayedContent(clearAnchors: Boolean) {
+        historySectionData = SectionData.Success(emptyList())
+        favoriteSectionData = SectionData.Success(emptyList())
+        pathSectionData = SectionData.Success(emptyList())
+
+        clearHeroBinding()
         layoutHeroEmpty.visibility = View.GONE
         layoutHeroError.visibility = View.GONE
 
@@ -443,7 +461,17 @@ internal class HomeContent(
         val cancelFlag = snapshot.cancelled
         try {
             snapshot.future = snapshotExecutor.submit {
-                val result = loadSnapshotInBackground(generation, cancelFlag)
+                val result = try {
+                    loadSnapshotInBackground(generation, cancelFlag)
+                } catch (_: Exception) {
+                    SnapshotResult(
+                        generation = generation,
+                        hasStoragePermission = Environment.isExternalStorageManager(),
+                        historyData = SectionData.Failure,
+                        favoriteData = SectionData.Failure,
+                        pathData = SectionData.Failure
+                    )
+                }
                 if (cancelFlag.get()) return@submit
                 mainHandler.post {
                     onSnapshotLoaded(snapshot, result)
@@ -469,7 +497,9 @@ internal class HomeContent(
             result.generation == displayGeneration &&
             currentEpoch == PrivacySessionManager.sessionEpoch
         if (canApply) {
-            captureScrollAnchors()
+            if (displayedForCapture) {
+                captureScrollAnchors()
+            }
             hasStoragePermission = result.hasStoragePermission
             historySectionData = result.historyData
             favoriteSectionData = result.favoriteData
@@ -653,14 +683,13 @@ internal class HomeContent(
         renderFavoritesSection()
         renderPathsSection()
         restoreScrollAnchors()
+        displayedForCapture = true
     }
 
     private fun renderHistorySections() {
         when (val state = historySectionData) {
             SectionData.Failure -> {
-                heroEntry = null
-                cancelCoverBind(imgHeroCover)
-                layoutHeroContent.visibility = View.GONE
+                clearHeroBinding()
                 layoutHeroEmpty.visibility = View.GONE
                 layoutHeroError.visibility = View.VISIBLE
 
@@ -675,9 +704,7 @@ internal class HomeContent(
                 val entries = state.items.map { it.entry }
                 val first = entries.firstOrNull()
                 if (first == null) {
-                    heroEntry = null
-                    cancelCoverBind(imgHeroCover)
-                    layoutHeroContent.visibility = View.GONE
+                    clearHeroBinding()
                     layoutHeroError.visibility = View.GONE
                     layoutHeroEmpty.visibility = View.VISIBLE
                     btnHeroBrowseNas.visibility =
@@ -739,17 +766,21 @@ internal class HomeContent(
             generation = generation,
             epoch = epoch,
             onDecodedPageCount = { resolvedTotal ->
-                if (heroEntry === entry && entry.progress is HomeBookProgress.Hidden && resolvedTotal > 0) {
+                val currentHero = heroEntry ?: return@bindCoverImage
+                if (currentHero.versionKey == entry.versionKey &&
+                    currentHero.progress is HomeBookProgress.Hidden &&
+                    resolvedTotal > 0
+                ) {
                     val refreshedProgress = readBookProgress(
-                        file = entry.file,
-                        target = entry.target,
-                        domain = entry.domain,
+                        file = currentHero.file,
+                        target = currentHero.target,
+                        domain = currentHero.domain,
                         fallbackMangaTotalPages = resolvedTotal
                     )
                     if (refreshedProgress != HomeBookProgress.Hidden) {
-                        val updatedEntry = entry.copy(progress = refreshedProgress)
+                        val updatedEntry = currentHero.copy(progress = refreshedProgress)
                         heroEntry = updatedEntry
-                        applyHeroProgressAndAccessibility(updatedEntry, meta)
+                        applyHeroProgressAndAccessibility(updatedEntry, buildBookMetaText(updatedEntry))
                     }
                 }
             }
@@ -1100,6 +1131,7 @@ internal class HomeContent(
     }
 
     private fun setCoverPlaceholder(imageView: ImageView) {
+        imageView.contentDescription = null
         imageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
         imageView.imageTintList = AppCompatResources.getColorStateList(context, R.color.comiclab_icon)
         imageView.setImageResource(R.drawable.png_press_package_icon)
@@ -1158,19 +1190,29 @@ internal class HomeContent(
             var totalPages = pageCounts.get(versionKey)
             val needsScan = totalPages == null || (cover == null && versionKey !in failedCovers)
             if (needsScan) {
+                if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)) {
+                    loadingCoverKeys.remove(bindingKey)
+                    return@executeCancellable
+                }
                 val entries = runCatching { ComicArchive.imageEntries(entry.file) }.getOrDefault(emptyList())
-                if (!isActive()) {
+                if (destroyed || !isShowing || !isActive()) {
                     loadingCoverKeys.remove(bindingKey)
                     return@executeCancellable
                 }
                 totalPages = entries.size
-                pageCounts.put(versionKey, totalPages)
                 val firstEntry = entries.firstOrNull()
                 cover = firstEntry?.let { entryName ->
                     runCatching {
                         ComicArchive.decodeImage(entry.file, entryName, HOME_COVER_MAX_SIZE, appContext.cacheDir)
                     }.getOrNull()
                 }
+                if (destroyed || !isShowing || !isActive() ||
+                    !PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)
+                ) {
+                    loadingCoverKeys.remove(bindingKey)
+                    return@executeCancellable
+                }
+                pageCounts.put(versionKey, totalPages)
                 if (cover != null) {
                     coverCache.put(versionKey, cover)
                 } else {
@@ -1208,6 +1250,7 @@ internal class HomeContent(
     }
 
     private fun captureScrollAnchors() {
+        if (!displayedForCapture) return
         savedVerticalScrollY = scrollRoot.scrollY
         if (recentAdapter.itemCount > 0 && listRecent.visibility == View.VISIBLE) {
             captureHorizontalAnchor(recentLayoutManager)?.let { savedRecentAnchor = it }
@@ -1228,9 +1271,21 @@ internal class HomeContent(
     private fun restoreScrollAnchors() {
         val targetY = savedVerticalScrollY.coerceAtLeast(0)
         scrollRoot.scrollTo(0, targetY)
-        scrollRoot.post {
-            if (!destroyed && isShowing) {
-                scrollRoot.scrollTo(0, targetY)
+        if (targetY > 0) {
+            scrollRoot.post {
+                if (!destroyed && isShowing) {
+                    scrollRoot.scrollTo(0, targetY)
+                }
+            }
+            scrollRoot.doOnNextLayout {
+                if (!destroyed && isShowing) {
+                    scrollRoot.scrollTo(0, targetY)
+                }
+            }
+            scrollRoot.doOnPreDraw {
+                if (!destroyed && isShowing) {
+                    scrollRoot.scrollTo(0, targetY)
+                }
             }
         }
         restoreHorizontalAnchor(recentLayoutManager, savedRecentAnchor, recentAdapter.itemCount)

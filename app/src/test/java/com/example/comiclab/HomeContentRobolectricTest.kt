@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import org.robolectric.util.ReflectionHelpers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -694,6 +695,87 @@ class HomeContentRobolectricTest {
             assertEquals(2, favRv.adapter!!.itemCount)
             assertTrue(recentLm.findFirstVisibleItemPosition() in 0..1)
             assertTrue(favLm.findFirstVisibleItemPosition() in 0..1)
+        }
+    }
+
+    @Test
+    fun onStopAndOnHidePreserveVerticalScrollAndExceptionRecoverCleansAllLocks() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val dir = File(storageRoot, "scroll_stop_recover").apply { check(mkdir()) }
+        val books = (1..12).map { idx ->
+            validComicFile(dir, "book_$idx.cbz", pages = 3).also { ReadingHistoryStore.record(context, it) }
+        }
+        (1..12).forEach { idx ->
+            FavoriteComicStore.record(context, validComicFile(dir, "fav_book_$idx.cbz", pages = 1))
+        }
+        assertTrue(ReaderProgressStore.prepareSave(context, books.last(), 1, -10, totalCount = 0).commit())
+
+        withHomeHost(executor) { host ->
+            host.rootView.layoutParams = android.widget.FrameLayout.LayoutParams(360, 410)
+            val btnRecentAll = host.rootView.findViewById<View>(R.id.btnHomeRecentAll)
+            val btnFavAll = host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll)
+            val btnPathsAll = host.rootView.findViewById<View>(R.id.btnHomePathsAll)
+            assertFalse(btnRecentAll.isEnabled)
+            assertFalse(btnFavAll.isEnabled)
+            assertFalse(btnPathsAll.isEnabled)
+
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot(width = 360, height = 410)
+
+            assertTrue(btnRecentAll.isEnabled)
+            assertTrue(btnFavAll.isEnabled)
+            assertTrue(btnPathsAll.isEnabled)
+
+            val scrollRoot = host.rootView.findViewById<NestedScrollView>(R.id.homeContentRoot)
+            val recentLm = host.rootView.findViewById<RecyclerView>(R.id.listHomeRecent).layoutManager as LinearLayoutManager
+            scrollRoot.scrollTo(0, 120)
+            recentLm.scrollToPositionWithOffset(4, -10)
+            host.layoutRoot(width = 360, height = 410)
+            val expectedVertical = scrollRoot.scrollY
+            val expectedRecentPos = recentLm.findFirstVisibleItemPosition()
+            assertTrue(expectedVertical > 0)
+            assertTrue(expectedRecentPos > 0)
+
+            // P1-1 + P2-1: onStop -> layout at 0 -> onShow preserves vertical & horizontal scroll and evicts cover cache.
+            host.home.onStop()
+            host.layoutRoot(width = 360, height = 410)
+            assertEquals(0, scrollRoot.scrollY)
+            assertEquals(0, ReflectionHelpers.getField<android.util.LruCache<*, *>>(host.home, "coverCache").size())
+            assertTrue(ReflectionHelpers.getField<Set<*>>(host.home, "failedCovers").isEmpty())
+
+            // Calling onStop again while already hidden MUST NOT overwrite savedVerticalScrollY with 0.
+            host.home.onStop()
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot(width = 360, height = 410)
+            assertEquals(expectedVertical, scrollRoot.scrollY)
+            assertEquals(expectedRecentPos, recentLm.findFirstVisibleItemPosition())
+
+            // onHide -> layout at 0 -> onShow preserves scroll as well.
+            host.home.onHide()
+            host.layoutRoot(width = 360, height = 410)
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot(width = 360, height = 410)
+            assertEquals(expectedVertical, scrollRoot.scrollY)
+
+            // P1-4: corrupt privacy_prefs triggers exception in snapshot background -> recovers cleanly and releases lock.
+            context.getSharedPreferences("privacy_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putInt("privacy_directories", 42)
+                .commit()
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            assertNull(ReflectionHelpers.getField<Any?>(host.home, "runningSnapshot"))
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroError).visibility)
+            assertFalse(host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).performClick())
+
+            // Fix prefs -> retry refresh succeeds and P2-9 Hero fallback updates even across a new entry instance.
+            context.getSharedPreferences("privacy_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroContent).visibility)
         }
     }
 

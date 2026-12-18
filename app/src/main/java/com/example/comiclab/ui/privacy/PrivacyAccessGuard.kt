@@ -60,6 +60,7 @@ internal object PrivacyAccessGuard {
             return OrdinaryBookResolution(target, OrdinaryBookDomain.NAS_CACHE)
         }
         if (!Environment.isExternalStorageManager()) return null
+        if (hasPrivacyAncestorPath(context, file)) return null
         val target = resolveLocalPathInMode(context, file, inPrivacySpace = false) ?: return null
         val cacheRoot = canonicalFile(NasShareArchiveDownloader.cacheDirectory(context.cacheDir))
         if (cacheRoot != null && isUnderRoot(target, cacheRoot)) return null
@@ -69,6 +70,7 @@ internal object PrivacyAccessGuard {
     fun resolveOrdinaryLocalDirectory(context: Context, directory: File): File? {
         if (!Environment.isExternalStorageManager()) return null
         if (!isValidOrdinaryCandidatePath(directory.path)) return null
+        if (hasPrivacyAncestorPath(context, directory)) return null
         val target = resolveLocalPathInMode(context, directory, inPrivacySpace = false) ?: return null
         val cacheRoot = canonicalFile(NasShareArchiveDownloader.cacheDirectory(context.cacheDir))
         if (cacheRoot != null && isUnderRoot(target, cacheRoot)) return null
@@ -96,6 +98,31 @@ internal object PrivacyAccessGuard {
     ): Boolean {
         val resolved = resolveOrdinaryLocalDirectory(context, target.directory) ?: return false
         return resolved == target.canonicalTarget && target.directory.isDirectory
+    }
+
+    private fun hasPrivacyAncestorPath(context: Context, candidate: File): Boolean {
+        val marks = PrivacyStore.privacyDirectories(context)
+        if (marks.isEmpty()) return false
+        val normalized = runCatching {
+            candidate.toPath().toAbsolutePath().normalize()
+        }.getOrNull() ?: return true
+        val lexicalPath = normalized.toString()
+        if (marks.any { BookcaseFolderPaths.isPathInDirectory(lexicalPath, it) }) {
+            return true
+        }
+        val root = localRoot()
+        var parent = normalized.parent
+        while (parent != null) {
+            val canonicalParent = canonicalFile(parent.toFile()) ?: return true
+            if (PrivacyStore.isCanonicalPathUnderPrivacyDirectory(context, canonicalParent.path)) {
+                return true
+            }
+            if (root != null && !isUnderRoot(canonicalParent, root)) {
+                break
+            }
+            parent = parent.parent
+        }
+        return false
     }
 
     private fun isValidOrdinaryCandidatePath(path: String): Boolean {

@@ -796,4 +796,192 @@ class HomeNavigationRobolectricTest {
             assertEquals(2, list.adapter.count)
         }
     }
+
+    @Test
+    fun interruptedLocalLoadPermissionRevokeAndHomeRecreationScrollRestoreRecoverCleanly() {
+        val root = prepareRoot()
+        val subDir = File(root, "sub_scroll").apply { check(mkdir()) }
+        repeat(30) { idx ->
+            File(subDir, "page%02d.cbz".format(idx)).writeBytes(createTinyCbzBytes())
+        }
+        NasShareStore.setNasEnabled(app, true)
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitHomeSnapshot(activity)
+
+            // P1-3 + P2-10: NAS bottom retry & empty hint reserve >= 64dp (70dp at mdpi) and labels are single-line.
+            assertTrue(activity.findViewById<View>(R.id.nasStatusPanel).paddingBottom >= 70)
+            assertTrue(activity.findViewById<View>(R.id.tvNasEmptyHint).paddingBottom >= 70)
+            listOf(R.id.tvSourceNasLabel, R.id.tvSourceHomeLabel, R.id.tvSourceLocalLabel).forEach { id ->
+                val label = activity.findViewById<TextView>(id)
+                assertEquals(1, label.maxLines)
+                assertEquals(android.text.TextUtils.TruncateAt.END, label.ellipsize)
+            }
+
+            // P1-2 (initial load interrupted by switching back to HOME): returning to LOCAL reloads instead of staying empty.
+            val gate1 = CountDownLatch(1)
+            activity.directoryLoadExecutorForTest.execute { gate1.await(10, TimeUnit.SECONDS) }
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            gate1.countDown()
+            activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            val list = activity.findViewById<ListView>(R.id.listFiles)
+            assertTrue(list.adapter.count >= 1)
+
+            // P1-2 (permission revoked while on LOCAL -> return after re-granting): reloads cleanly.
+            ShadowManageExternalStorage.allowed = false
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, list.adapter.count)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            ShadowManageExternalStorage.allowed = true
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(list.adapter.count >= 1)
+
+            // P1-2 (mid-subfolder navigation interrupted): navigate to subDir while blocked -> HOME -> return LOCAL.
+            val gate2 = CountDownLatch(1)
+            activity.directoryLoadExecutorForTest.execute { gate2.await(10, TimeUnit.SECONDS) }
+            ReflectionHelpers.callInstanceMethod<Unit>(
+                activity,
+                "setCurrentPath",
+                ReflectionHelpers.ClassParameter.from(String::class.java, subDir.absolutePath)
+            )
+            activity.loadCurrentDirectoryForTest()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            gate2.countDown()
+            activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(subDir.absolutePath, activity.currentPathForTest)
+            assertTrue(list.adapter.count >= 30)
+
+            // P2-6: Scroll subDir -> switch HOME -> recreate() -> first switch to LOCAL restores subDir scroll anchor!
+            list.measure(
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY)
+            )
+            list.layout(0, 0, 800, 500)
+            list.setSelectionFromTop(9, -23)
+            shadowOf(Looper.getMainLooper()).idle()
+            list.layout(0, 0, 800, 500)
+            assertEquals(9, list.firstVisiblePosition)
+            val expectedTop = (list.getChildAt(0)?.top ?: 0) - list.paddingTop
+            val expectedAnchorPath = checkNotNull(
+                (list.adapter.getItem(9) as com.example.comiclab.ui.browser.model.FileItem).file?.absolutePath
+            )
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            awaitHomeSnapshot(activity)
+            controller.recreate()
+
+            val recreated = controller.get()
+            awaitHomeSnapshot(recreated)
+            assertTrue(recreated.findViewById<View>(R.id.btnSourceHome).isSelected)
+            assertTrue(recreated.findViewById<View>(R.id.btnSourceLocal).performClick())
+            recreated.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val recreatedList = recreated.findViewById<ListView>(R.id.listFiles)
+            recreatedList.measure(
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY)
+            )
+            recreatedList.layout(0, 0, 800, 500)
+            shadowOf(Looper.getMainLooper()).idle()
+            recreatedList.layout(0, 0, 800, 500)
+            assertEquals(subDir.absolutePath, recreated.currentPathForTest)
+            assertEquals(expectedTop, recreated.requestedScrollTopForTest)
+            assertEquals(9, recreatedList.firstVisiblePosition)
+            assertEquals(
+                expectedAnchorPath,
+                (recreatedList.adapter.getItem(recreatedList.firstVisiblePosition) as com.example.comiclab.ui.browser.model.FileItem)
+                    .file?.absolutePath
+            )
+        } finally {
+            app.getSharedPreferences("privacy_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+            if (!controller.get().isDestroyed) controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun homeOpenExceptionReleasesLockAndBackDuringScrimFadeOutIsNotSwallowed() {
+        val root = prepareRoot()
+        val dir = File(root, "ex_shelf").apply { check(mkdir()) }
+        val heroBook = File(dir, "hero_ex.txt").apply { writeText("hello") }
+        ReadingHistoryStore.record(app, heroBook)
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitHomeSnapshot(activity)
+
+            // P1-4: click queues openHomeBook on nasCacheExecutor; corrupt privacy_prefs before background executes -> caught & clears activeHomeOpen!
+            val homeGate = CountDownLatch(1)
+            ReflectionHelpers.getField<ExecutorService>(activity, "nasCacheExecutor").execute {
+                homeGate.await(10, TimeUnit.SECONDS)
+            }
+            val btnContinue = activity.findViewById<View>(R.id.btnHomeHeroContinue)
+            assertTrue(btnContinue.performClick())
+            assertNotNull(ReflectionHelpers.getField<Any?>(activity, "activeHomeOpen"))
+
+            val marksListener = ReflectionHelpers.getField<android.content.SharedPreferences.OnSharedPreferenceChangeListener?>(
+                activity,
+                "privacyMarksListener"
+            )
+            marksListener?.let { PrivacyStore.unregisterDirectoryChangeListener(activity, it) }
+            ReflectionHelpers.setField(activity, "privacyMarksListener", null)
+            app.getSharedPreferences("privacy_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putInt("privacy_directories", 99)
+                .commit()
+
+            homeGate.countDown()
+            awaitHomeSnapshot(activity)
+            assertNull(ReflectionHelpers.getField<Any?>(activity, "activeHomeOpen"))
+            assertNull(shadowOf(activity).nextStartedActivity)
+
+            // Clear corrupted prefs -> retry succeeds!
+            app.getSharedPreferences("privacy_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+            assertTrue(btnContinue.performClick())
+            awaitHomeSnapshot(activity)
+            val readerIntent = checkNotNull(shadowOf(activity).nextStartedActivity)
+            assertEquals(EbookReaderActivity::class.java.name, readerIntent.component?.className)
+            shadowOf(activity).clearNextStartedActivities()
+            controller.pause().resume()
+            awaitHomeSnapshot(activity)
+
+            // P2-10: Dismissing panel enters 150ms scrim fade-out where scrim is still VISIBLE; immediate Back finishes HOME!
+            assertTrue(activity.findViewById<View>(R.id.btnHomeRecentAll).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val sidePanel = ReflectionHelpers.getField<SidePanelController>(activity, "sidePanelController")
+            val scrim = activity.findViewById<View>(R.id.readingHistoryScrim)
+            assertTrue(sidePanel.hasActivePanel())
+            assertEquals(View.VISIBLE, scrim.visibility)
+
+            sidePanel.dismissSidePanels()
+            assertFalse(sidePanel.hasActivePanel())
+            assertEquals(View.VISIBLE, scrim.visibility)
+
+            activity.onBackPressedDispatcher.onBackPressed()
+            assertTrue(activity.isFinishing)
+        } finally {
+            app.getSharedPreferences("privacy_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+            if (!controller.get().isDestroyed) controller.pause().stop().destroy()
+        }
+    }
 }

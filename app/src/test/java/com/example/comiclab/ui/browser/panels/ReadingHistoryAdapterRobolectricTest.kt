@@ -152,7 +152,10 @@ class ReadingHistoryAdapterRobolectricTest {
                 val timedSubtitle = "${localized.getString(R.string.source_nas)} · ${localized.getString(R.string.today)} · $expectedRedownload"
                 assertEquals(missingFile.name, nameView.text.toString())
                 assertEquals(timedSubtitle, pathView.text.toString())
-                assertEquals("${missingFile.name}, $timedSubtitle", contentView.contentDescription.toString())
+                assertEquals(
+                    localized.getString(R.string.home_a11y_book_summary, missingFile.name, timedSubtitle),
+                    contentView.contentDescription.toString()
+                )
                 assertEquals(View.GONE, progressView.visibility)
                 assertEquals(0, progressView.progress)
                 org.junit.Assert.assertNull(coverView.tag)
@@ -221,12 +224,14 @@ class ReadingHistoryAdapterRobolectricTest {
             val txtCover = txtHolder.itemView.findViewById<android.widget.ImageView>(R.id.imgReadingHistoryCover)
             org.junit.Assert.assertNull(txtCover.tag)
             assertEquals(R.drawable.file_txt_streamline_core, org.robolectric.Shadows.shadowOf(txtCover.drawable).createdFromResId)
+            assertEquals(themedActivity.getString(R.string.ebook_cover), txtCover.contentDescription.toString())
 
             val epubHolder = adapter.createViewHolder(parent, 1)
             adapter.bindViewHolder(epubHolder, 2)
             val epubCover = epubHolder.itemView.findViewById<android.widget.ImageView>(R.id.imgReadingHistoryCover)
             org.junit.Assert.assertNull(epubCover.tag)
             assertEquals(R.drawable.ic_lucide_file, org.robolectric.Shadows.shadowOf(epubCover.drawable).createdFromResId)
+            assertEquals(themedActivity.getString(R.string.ebook_cover), epubCover.contentDescription.toString())
 
             val cbzHolder = adapter.createViewHolder(parent, 1)
             adapter.bindViewHolder(cbzHolder, 3)

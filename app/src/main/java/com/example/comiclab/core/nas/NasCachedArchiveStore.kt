@@ -93,6 +93,7 @@ internal object NasCachedArchiveStore {
             if (targetModifiedAt == null || currentVersion.modifiedAt == targetModifiedAt) {
                 return OfflineTimestampResult.Ready(currentVersion)
             }
+            if (!isActive()) return OfflineTimestampResult.Cancelled
             val updated = try {
                 alignTimestampLocked(
                     file = file,
@@ -131,20 +132,22 @@ internal object NasCachedArchiveStore {
             }
             val currentCanonical = PrivacyStore.resolveCanonicalPath(file)?.let(::File)
             val currentVersion = ComicLabProgressFileVersion.read(file)
+            val expectedTargetModifiedAt = progressTimestamp
+                ?: if (downloaded) entry.modifiedAt.coerceAtLeast(1L) else initialVersion.modifiedAt
             if (currentCanonical != initialCanonical ||
                 currentVersion == null ||
-                currentVersion.fileSize != initialVersion.fileSize
+                currentVersion.fileSize != initialVersion.fileSize ||
+                (currentVersion.modifiedAt != initialVersion.modifiedAt &&
+                    currentVersion.modifiedAt != expectedTargetModifiedAt)
             ) {
                 throw IOException("NAS cache file changed during preparation")
             }
-            val modifiedAt = progressTimestamp
-                ?: if (downloaded) entry.modifiedAt.coerceAtLeast(1L) else currentVersion.modifiedAt
-            if (currentVersion.modifiedAt != modifiedAt) {
+            if (currentVersion.modifiedAt != expectedTargetModifiedAt) {
                 alignTimestampLocked(
                     file = file,
                     expectedCanonicalTarget = initialCanonical,
                     expectedSize = currentVersion.fileSize,
-                    targetModifiedAt = modifiedAt
+                    targetModifiedAt = expectedTargetModifiedAt
                 ) ?: throw IOException("NAS cache file changed while aligning timestamp")
             }
         }

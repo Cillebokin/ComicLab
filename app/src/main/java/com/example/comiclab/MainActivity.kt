@@ -289,6 +289,7 @@ class MainActivity : AppCompatActivity() {
     private var isActivityResumed = false
     private var pendingNormalReturnPath: String? = null
     private var localDirectoryInvalidatedWhileHidden = false
+    private var localDirectoryLoadInProgress = false
     private var privacyAuthVisible = false
     private val privacyAuth by lazy {
         PrivacyAuthDialogController(this) { visible ->
@@ -1559,7 +1560,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!browserInitialized || replacingPrivateBrowser) return
-        val scrollState = captureFileListScrollState()
+        val scrollState = captureFileListScrollState() ?: directoryScrollStateCache.get(currentPath)
         clearBrowserRows()
         loadCurrentDirectory(scrollStateToRestore = scrollState)
     }
@@ -1580,6 +1581,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun onDirectoryDisplayed(path: String?) {
         if (!isLocalPageSelected) return
+        localDirectoryLoadInProgress = false
+        if (path == null) {
+            localDirectoryInvalidatedWhileHidden = true
+        }
         listView.visibility = View.VISIBLE
         privacyEmptyView.visibility = if (path == PRIVACY_VIRTUAL_ROOT_PATH && fileItems.isEmpty()) View.VISIBLE else View.GONE
         if (!completeSafePrivacyDrawIfReplacing() && privacyBrowserActive) {
@@ -1734,7 +1739,7 @@ class MainActivity : AppCompatActivity() {
         if (isBrowserTransferInProgress) {
             return
         }
-        if (::readingHistoryScrim.isInitialized && readingHistoryScrim.visibility == View.VISIBLE) {
+        if (sidePanelController.hasActivePanel()) {
             sidePanelController.dismissSidePanels()
             syncScrimAccessibility()
             return
@@ -1832,6 +1837,9 @@ class MainActivity : AppCompatActivity() {
         scrollStateToRestore: FileListScrollState? = null,
         highlightTarget: Boolean = false
     ) {
+        if (isLocalPageSelected) {
+            localDirectoryLoadInProgress = true
+        }
         directoryRefreshController.loadCurrentDirectory(pathToCenter, scrollStateToRestore, highlightTarget)
     }
 
@@ -1851,13 +1859,16 @@ class MainActivity : AppCompatActivity() {
         if (ordinaryChanges.isEmpty()) return
         ordinaryChanges.forEach(::invalidateDirectoryChildCount)
         if (!currentDirectory.isDirectory || ordinaryChanges.any { it == currentDirectory || it.parentFile == currentDirectory }) {
-            directoryRefreshController.refreshCurrentDirectory(captureFileListScrollState())
+            val scrollState = captureFileListScrollState() ?: directoryScrollStateCache.get(currentPath)
+            localDirectoryLoadInProgress = true
+            directoryRefreshController.refreshCurrentDirectory(scrollState)
         }
     }
 
     private fun captureFileListScrollState(): FileListScrollState? = when {
         isNasSourceSelected -> directoryScrollStateCache.get(currentPath)
-        isLocalPageSelected && browserInitialized -> directoryRefreshController.captureFileListScrollState()
+        isLocalPageSelected && browserInitialized && !localDirectoryLoadInProgress ->
+            directoryRefreshController.captureFileListScrollState()
         else -> null
     }
 
@@ -2562,9 +2573,17 @@ class MainActivity : AppCompatActivity() {
                 replacingLocal = replacingPrivateBrowser || restorePath != null
                 if (restorePath != null) {
                     pendingNormalReturnPath = restorePath
+                    localDirectoryLoadInProgress = false
                 } else if (!replacingLocal) {
-                    captureFileListScrollState()?.let(::normalScrollState)?.let(directoryScrollStateCache::save)
-                    saveCurrentPath()
+                    if (localDirectoryLoadInProgress) {
+                        localDirectoryInvalidatedWhileHidden = true
+                        localDirectoryLoadInProgress = false
+                    } else {
+                        captureFileListScrollState()?.let(::normalScrollState)?.let(directoryScrollStateCache::save)
+                        saveCurrentPath()
+                    }
+                } else {
+                    localDirectoryLoadInProgress = false
                 }
                 directoryLoadGeneration.incrementAndGet()
                 directoryRefreshController.cancelPendingDirectoryPresentation()
@@ -2628,6 +2647,8 @@ class MainActivity : AppCompatActivity() {
                     etPath.setText(R.string.storage_permission_required)
                     fileItems.clear()
                     notifyListChanged()
+                    localDirectoryLoadInProgress = false
+                    localDirectoryInvalidatedWhileHidden = true
                     completeSafePrivacyDrawIfReplacing()
                 } else if (!browserInitialized) {
                     if (returnPath != null) {
@@ -2635,7 +2656,7 @@ class MainActivity : AppCompatActivity() {
                             openNormalDirectoryAfterPrivacy(returnPath)
                         }
                     } else {
-                        initializeBrowserIfPermitted(scrollStateToRestore = directoryScrollStateCache.get(currentPath))
+                        initializeBrowserIfPermitted(scrollStateToRestore = directoryScrollStateCache.get(savedCurrentPath()))
                     }
                 } else {
                     var localPathChanged = false
@@ -5175,8 +5196,11 @@ class MainActivity : AppCompatActivity() {
         val appContext = applicationContext
         try {
             op.future = nasCacheExecutor.submit {
-                val outcome = prepareRegularHomeOpenInBackground(appContext, op, regularTarget)
-                    ?: return@submit
+                val outcome = try {
+                    prepareRegularHomeOpenInBackground(appContext, op, regularTarget)
+                } catch (_: Exception) {
+                    HomeOpenOutcome.Failed
+                } ?: return@submit
                 if (op.cancelled.get()) return@submit
                 runOnUiThread {
                     finishHomeOpenOnMain(op, outcome)

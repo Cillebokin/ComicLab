@@ -512,7 +512,7 @@
                     android:gravity="center"
                     android:orientation="vertical"
                     android:paddingTop="6dp"
-                    android:paddingBottom="6dp"
+                    android:paddingBottom="70dp"
                     android:paddingStart="24dp"
                     android:paddingEnd="24dp"
                     android:visibility="gone">
@@ -544,7 +544,7 @@
                     android:paddingStart="16dp"
                     android:paddingTop="6dp"
                     android:paddingEnd="16dp"
-                    android:paddingBottom="6dp"
+                    android:paddingBottom="70dp"
                     android:text="@string/nas_empty_directory"
                     android:textColor="@color/comiclab_text_secondary"
                     android:textSize="@dimen/text_caption"
@@ -621,7 +621,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
+                        android:ellipsize="end"
                         android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
                         android:text="@string/source_nas"
                         android:textColor="@color/comiclab_text_secondary"
                         android:textSize="13sp" />
@@ -652,7 +654,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
+                        android:ellipsize="end"
                         android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
                         android:text="@string/source_home"
                         android:textColor="@color/comiclab_text_on_accent"
                         android:textSize="13sp" />
@@ -683,7 +687,9 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
+                        android:ellipsize="end"
                         android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
                         android:text="@string/source_local"
                         android:textColor="@color/comiclab_text_secondary"
                         android:textSize="13sp" />
