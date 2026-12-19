@@ -487,10 +487,9 @@ class HomeContentRobolectricTest {
             val unpreparedHolder = favRv.findViewHolderForAdapterPosition(1)!!
             val ebookHolder = favRv.findViewHolderForAdapterPosition(2)!!
             assertEquals(View.GONE, missingHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
-            assertTrue(
-                missingHolder.itemView.findViewById<TextView>(R.id.tvHomeBookMeta).text.toString()
-                    .contains(context.getString(R.string.home_nas_cache_redownload))
-            )
+            val notice = missingHolder.itemView.findViewById<TextView>(R.id.tvHomeBookMeta)
+            assertEquals(context.getString(R.string.home_nas_cache_redownload), notice.text.toString())
+            assertEquals(0, notice.layout.getEllipsisCount(notice.lineCount - 1))
             assertNull(missingHolder.itemView.findViewById<View>(R.id.imgHomeBookCover).tag)
             assertEquals(View.GONE, unpreparedHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
             assertEquals(View.GONE, ebookHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
@@ -540,6 +539,34 @@ class HomeContentRobolectricTest {
             EbookProgressStore.save(context, ebookFav, EbookProgress(chapterIndex = 3, scrollFraction = 0.5f), chapterCount = 4)
             flushExecutorAndMain(executor)
             assertEquals(View.GONE, favRv.visibility)
+        }
+    }
+
+    @Test
+    fun visibleHomeResumesBothProgressListenersAfterConceal() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val manga = validComicFile(storageRoot, "sample.cbz", 4)
+        val ebook = File(storageRoot, "sample.txt").apply { writeText("hello") }
+        ReadingHistoryStore.record(context, manga)
+        FavoriteComicStore.record(context, ebook)
+        ReaderProgressStore.prepareSave(context, manga, 1, 0, totalCount = 4).commit()
+        withHomeHost(executor) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.home.invalidateAndConceal()
+            flushExecutorAndMain(executor)
+            val progress = host.rootView.findViewById<ProgressBar>(R.id.progressHomeHero)
+            assertEquals(2, progress.progress)
+            ReaderProgressStore.prepareSave(context, manga, 2, 0, totalCount = 4).commit()
+            flushExecutorAndMain(executor)
+            assertEquals(3, progress.progress)
+
+            EbookProgressStore.save(context, ebook, EbookProgress(2, 0.5f), chapterCount = 4)
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            val shelf = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            val item = shelf.findViewHolderForAdapterPosition(0)!!.itemView
+            assertEquals(625, item.findViewById<ProgressBar>(R.id.progressHomeBook).progress)
         }
     }
 
@@ -660,6 +687,41 @@ class HomeContentRobolectricTest {
             val newTag = host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover).tag as? String
             assertNotNull(newTag)
             assertNotSame(prevTag, newTag)
+        }
+    }
+
+    @Test
+    fun rtlRefreshKeepsHorizontalPositionsAndRightOffsets() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        // The first history entry goes to the hero. Leave enough items beyond the anchor.
+        repeat(12) { index ->
+            val dir = File(storageRoot, "folder_$index").apply { check(mkdir()) }
+            val book = validComicFile(dir, "book.cbz", 1)
+            FavoritePathStore.record(context, dir)
+            ReadingHistoryStore.record(context, book)
+            FavoriteComicStore.record(context, book)
+        }
+        withHomeHost(executor) { host ->
+            val rows = listOf(R.id.listHomeRecent, R.id.listHomeFavorites, R.id.listHomePaths).map {
+                host.rootView.findViewById<RecyclerView>(it).apply { layoutDirection = View.LAYOUT_DIRECTION_RTL }
+            }
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            val managers = rows.map { it.layoutManager as LinearLayoutManager }
+            managers.forEach { it.scrollToPositionWithOffset(5, -10) }
+            host.layoutRoot()
+            fun assertAnchors() {
+                managers.forEach { manager ->
+                    assertEquals(5, manager.findFirstVisibleItemPosition())
+                    assertEquals(-10, manager.width - manager.findViewByPosition(5)!!.right)
+                }
+            }
+            assertAnchors()
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertAnchors()
         }
     }
 

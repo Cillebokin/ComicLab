@@ -26,6 +26,7 @@ import androidx.core.view.doOnNextLayout
 import androidx.core.view.doOnPreDraw
 import androidx.core.widget.NestedScrollView
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.OrientationHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.example.comiclab.ComicArchive
 import com.example.comiclab.R
@@ -40,7 +41,6 @@ import com.example.comiclab.ebook.EbookReaderProgressMapper
 import com.example.comiclab.ebook.ReaderFileDetector
 import com.example.comiclab.ui.browser.panels.captureOrdinaryBookTarget
 import com.example.comiclab.ui.browser.panels.captureOrdinaryDirectoryTarget
-import com.example.comiclab.ui.browser.panels.formatOrdinaryMissingNasSubtitle
 import com.example.comiclab.ui.common.RoundedPopupMenu
 import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import com.example.comiclab.ui.privacy.PrivacySessionManager
@@ -357,6 +357,7 @@ internal class HomeContent(
         captureScrollAnchors()
         concealInternal(clearAnchors = false)
         if (isShowing && callbacks.isActive()) {
+            registerProgressListeners()
             requestRefresh()
         }
     }
@@ -940,7 +941,7 @@ internal class HomeContent(
 
     private fun buildShelfMetaText(entry: HomeBookEntry): String {
         if (entry.progress is HomeBookProgress.MissingNasCache) {
-            return formatOrdinaryMissingNasSubtitle(context, entry.timestamp)
+            return context.getString(R.string.home_nas_cache_redownload)
         }
         val sourceLabel = when (entry.domain) {
             PrivacyAccessGuard.OrdinaryBookDomain.NAS_CACHE -> context.getString(R.string.source_nas)
@@ -1316,8 +1317,14 @@ internal class HomeContent(
     private fun captureHorizontalAnchor(layoutManager: LinearLayoutManager): HorizontalScrollAnchor? {
         val pos = layoutManager.findFirstVisibleItemPosition()
         if (pos == RecyclerView.NO_POSITION) return null
-        val firstView = layoutManager.findViewByPosition(pos)
-        val offset = firstView?.left ?: 0
+        val firstView = layoutManager.findViewByPosition(pos) ?: return null
+        val axis = OrientationHelper.createHorizontalHelper(layoutManager)
+        // Match scrollToPositionWithOffset's start edge, including item margins.
+        val offset = if (layoutManager.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+            axis.endAfterPadding - axis.getDecoratedEnd(firstView)
+        } else {
+            axis.getDecoratedStart(firstView) - axis.startAfterPadding
+        }
         return HorizontalScrollAnchor(pos, offset)
     }
 
@@ -1401,6 +1408,7 @@ internal class HomeContent(
             val bindEpoch = boundEpoch
             holder.tvTitle.text = entry.title
             val metaText = buildShelfMetaText(entry)
+            holder.tvMeta.maxLines = if (entry.progress is HomeBookProgress.MissingNasCache) 2 else 1
             holder.tvMeta.text = metaText
             applyItemProgressAndA11y(holder, entry, metaText)
 
