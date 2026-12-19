@@ -140,6 +140,10 @@ class FavoriteComicAdapterRobolectricTest {
                 )
                 assertEquals(android.view.View.GONE, holder.progress.visibility)
                 org.junit.Assert.assertNull(holder.imgCover.tag)
+                assertEquals(
+                    R.drawable.bg_file_cover_placeholder,
+                    org.robolectric.Shadows.shadowOf(holder.imgCover.background).createdFromResId
+                )
 
                 adapter.onBindViewHolder(holder, 1)
                 assertEquals(normalComic.name, holder.tvName.text.toString())
@@ -147,6 +151,10 @@ class FavoriteComicAdapterRobolectricTest {
                 org.junit.Assert.assertNull(holder.content.contentDescription)
                 assertEquals(android.view.View.VISIBLE, holder.progress.visibility)
                 assertEquals(3, holder.progress.progress)
+                assertEquals(
+                    R.color.comiclab_thumbnail_backdrop,
+                    org.robolectric.Shadows.shadowOf(holder.imgCover.background).createdFromResId
+                )
 
                 adapter.onBindViewHolder(holder, 0)
                 assertEquals(android.view.View.GONE, holder.progress.visibility)
@@ -206,6 +214,7 @@ class FavoriteComicAdapterRobolectricTest {
             adapter.onBindViewHolder(hTxt, 0)
             assertEquals(R.drawable.file_txt_streamline_core, org.robolectric.Shadows.shadowOf(hTxt.imgCover.drawable).createdFromResId)
             assertEquals(themedActivity.getString(R.string.ebook_cover), hTxt.imgCover.contentDescription.toString())
+            assertEquals(R.drawable.bg_file_cover_placeholder, org.robolectric.Shadows.shadowOf(hTxt.imgCover.background).createdFromResId)
 
             val hMobi = adapter.createViewHolder(parent, 0)
             adapter.onBindViewHolder(hMobi, 1)

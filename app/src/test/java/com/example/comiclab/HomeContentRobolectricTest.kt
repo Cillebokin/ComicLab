@@ -192,6 +192,10 @@ class HomeContentRobolectricTest {
             host.home.onShow()
             flushExecutorAndMain(executor)
             assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroEmpty).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.imgHomeFirstBook).visibility)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.cardHomeRecent).visibility)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.cardHomeFavorites).visibility)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.cardHomePaths).visibility)
             assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseLocal).visibility)
             assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseNas).visibility)
             host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseLocal).performClick()
@@ -203,9 +207,15 @@ class HomeContentRobolectricTest {
             host.home.requestRefresh()
             flushExecutorAndMain(executor)
             assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseNas).visibility)
-            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.tvHomeRecentEmpty).visibility)
-            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesEmpty).visibility)
-            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.tvHomePathsEmpty).visibility)
+            assertEquals(context.getString(R.string.home_empty_local),
+                host.rootView.findViewById<TextView>(R.id.tvHomeHeroEmptyMessage).text.toString())
+            FavoritePathStore.record(context, storageRoot)
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.imgHomeFirstBook).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.cardHomePaths).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.listHomePaths).visibility)
+            FavoritePathStore.clear(context)
         }
 
         // 2. Single history item -> Hero populated, Recent shows empty, All still enabled & passes [item0].
@@ -287,13 +297,21 @@ class HomeContentRobolectricTest {
             assertEquals(favBooks.first(), callbacksMax.openedBooks.single().first.file)
             callbacksMax.openedBooks.clear()
 
-            // Paths: top 2 shown with parent folder disambiguation, All delivers all 20 ordinary paths.
-            assertEquals("SameName", host.rootView.findViewById<TextView>(R.id.tvHomePathName0).text.toString())
-            assertTrue(host.rootView.findViewById<TextView>(R.id.tvHomePathMeta0).text.toString().contains("parentOne"))
-            assertEquals("SameName", host.rootView.findViewById<TextView>(R.id.tvHomePathName1).text.toString())
-            assertTrue(host.rootView.findViewById<TextView>(R.id.tvHomePathMeta1).text.toString().contains("parentTwo"))
-            host.rootView.findViewById<View>(R.id.layoutHomePathSlot0).performClick()
+            val paths = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
+            assertEquals(20, paths.adapter!!.itemCount)
+            fun pathAt(index: Int) = paths.findViewHolderForAdapterPosition(index)!!.itemView
+            assertEquals(paths.width, pathAt(1).right)
+            assertEquals("SameName", pathAt(0).findViewById<TextView>(R.id.tvHomePathName).text.toString())
+            assertTrue(pathAt(0).findViewById<TextView>(R.id.tvHomePathMeta).text.toString().contains("parentOne"))
+            assertTrue(pathAt(1).findViewById<TextView>(R.id.tvHomePathMeta).text.toString().contains("parentTwo"))
+            pathAt(0).performClick()
             assertEquals(dupOne, callbacksMax.openedPaths.single().item.directory)
+            paths.scrollBy(paths.width, 0)
+            pathAt(2).performClick()
+            assertEquals(pathDirs[2], callbacksMax.openedPaths.last().item.directory)
+            paths.scrollBy(paths.width * 20, 0)
+            pathAt(19).performClick()
+            assertEquals(pathDirs.last(), callbacksMax.openedPaths.last().item.directory)
 
             host.rootView.findViewById<View>(R.id.btnHomeRecentAll).performClick()
             host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).performClick()
@@ -326,7 +344,8 @@ class HomeContentRobolectricTest {
             assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
             assertEquals(28, recentRv.adapter!!.itemCount)
             assertEquals(1, favRv.adapter!!.itemCount)
-            assertEquals(View.INVISIBLE, host.rootView.findViewById<View>(R.id.layoutHomePathSlot1).visibility)
+            assertEquals(1, paths.adapter!!.itemCount)
+            assertFalse(paths.canScrollHorizontally(1))
             host.rootView.findViewById<View>(R.id.btnHomeRecentAll).performClick()
             host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).performClick()
             host.rootView.findViewById<View>(R.id.btnHomePathsAll).performClick()
@@ -373,7 +392,7 @@ class HomeContentRobolectricTest {
             assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesError).visibility)
             assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.listHomeFavorites).visibility)
             assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.layoutHomePathsError).visibility)
-            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomePathsGrid).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.listHomePaths).visibility)
             // Corrupt JSON preserved on failure (not overwritten!).
             assertEquals("{corrupt", context.getSharedPreferences("reading_history_prefs", Context.MODE_PRIVATE).getString("reading_history", null))
 
@@ -475,6 +494,8 @@ class HomeContentRobolectricTest {
             assertNull(missingHolder.itemView.findViewById<View>(R.id.imgHomeBookCover).tag)
             assertEquals(View.GONE, unpreparedHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
             assertEquals(View.GONE, ebookHolder.itemView.findViewById<ProgressBar>(R.id.progressHomeBook).visibility)
+            assertEquals(View.VISIBLE, ebookHolder.itemView.findViewById<View>(R.id.tvHomeEbookCover).visibility)
+            assertEquals(View.GONE, missingHolder.itemView.findViewById<View>(R.id.tvHomeEbookCover).visibility)
 
             // Wait for hero cover decode (4 pages) + test delayed writes to BOTH ReaderProgressStore & EbookProgressStore!
             val deadline = System.currentTimeMillis() + 5000
@@ -646,6 +667,7 @@ class HomeContentRobolectricTest {
     fun scrollAnchorsSurviveRefreshAndClampSafelyWhenItemsShrink() {
         val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
         val dir = File(storageRoot, "scroll_books").apply { check(mkdir()) }
+        repeat(12) { FavoritePathStore.record(context, File(dir, "folder_$it").apply { check(mkdir()) }) }
         val historyBooks = (1..12).map { idx ->
             validComicFile(dir, "hist_$idx.cbz", pages = 1).also { ReadingHistoryStore.record(context, it) }
         }
@@ -663,10 +685,12 @@ class HomeContentRobolectricTest {
             val favRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
             val recentLm = recentRv.layoutManager as LinearLayoutManager
             val favLm = favRv.layoutManager as LinearLayoutManager
+            val pathsLm = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths).layoutManager as LinearLayoutManager
 
             scrollRoot.scrollTo(0, 120)
             recentLm.scrollToPositionWithOffset(6, -12)
             favLm.scrollToPositionWithOffset(7, -8)
+            pathsLm.scrollToPositionWithOffset(5, -10)
             host.layoutRoot(width = 360, height = 420)
             val expectedVertical = scrollRoot.scrollY
             val expectedRecentPos = recentLm.findFirstVisibleItemPosition()
@@ -680,6 +704,8 @@ class HomeContentRobolectricTest {
             host.layoutRoot(width = 360, height = 420)
             assertEquals(expectedVertical, scrollRoot.scrollY)
             assertEquals(expectedRecentPos, recentLm.findFirstVisibleItemPosition())
+            assertEquals(5, pathsLm.findFirstVisibleItemPosition())
+            assertEquals(-10, pathsLm.findViewByPosition(5)!!.left)
             assertEquals(expectedFavPos, favLm.findFirstVisibleItemPosition())
 
             // Shrink items sharply (keep only 3 history, 2 favorites) -> clamps safely without crash.
@@ -737,9 +763,11 @@ class HomeContentRobolectricTest {
             assertTrue(expectedVertical > 0)
             assertTrue(expectedRecentPos > 0)
 
-            // P1-1 + P2-1: onStop -> layout at 0 -> onShow preserves vertical & horizontal scroll and evicts cover cache.
+            // P1-1 + P2-1: onStop -> layout clamped/reset at 0 -> onShow preserves vertical & horizontal scroll and evicts cover cache.
             host.home.onStop()
             host.layoutRoot(width = 360, height = 410)
+            assertTrue(scrollRoot.scrollY < expectedVertical)
+            scrollRoot.scrollTo(0, 0)
             assertEquals(0, scrollRoot.scrollY)
             assertEquals(0, ReflectionHelpers.getField<android.util.LruCache<*, *>>(host.home, "coverCache").size())
             assertTrue(ReflectionHelpers.getField<Set<*>>(host.home, "failedCovers").isEmpty())

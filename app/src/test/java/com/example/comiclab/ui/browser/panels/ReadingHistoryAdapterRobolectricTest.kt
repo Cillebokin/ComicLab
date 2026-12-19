@@ -159,14 +159,22 @@ class ReadingHistoryAdapterRobolectricTest {
                 assertEquals(View.GONE, progressView.visibility)
                 assertEquals(0, progressView.progress)
                 org.junit.Assert.assertNull(coverView.tag)
+                assertEquals(
+                    R.drawable.bg_file_cover_placeholder,
+                    org.robolectric.Shadows.shadowOf(coverView.background).createdFromResId
+                )
 
-                // Recycle the same ViewHolder onto regular item (index 2 after shared DateHeader) -> restores progress.
+                // Recycle the same ViewHolder onto regular item (index 2 after shared DateHeader) -> restores progress & backdrop.
                 adapter.bindViewHolder(holder, 2)
                 assertEquals(normalComic.name, nameView.text.toString())
                 assertEquals(storageRoot.absolutePath, pathView.text.toString())
                 org.junit.Assert.assertNull(contentView.contentDescription)
                 assertEquals(View.VISIBLE, progressView.visibility)
                 assertEquals(2, progressView.progress)
+                assertEquals(
+                    R.color.comiclab_thumbnail_backdrop,
+                    org.robolectric.Shadows.shadowOf(coverView.background).createdFromResId
+                )
 
                 // Recycle back to missing item -> progress returns to GONE and resets fields.
                 adapter.bindViewHolder(holder, 1)
@@ -225,6 +233,7 @@ class ReadingHistoryAdapterRobolectricTest {
             org.junit.Assert.assertNull(txtCover.tag)
             assertEquals(R.drawable.file_txt_streamline_core, org.robolectric.Shadows.shadowOf(txtCover.drawable).createdFromResId)
             assertEquals(themedActivity.getString(R.string.ebook_cover), txtCover.contentDescription.toString())
+            assertEquals(R.drawable.bg_file_cover_placeholder, org.robolectric.Shadows.shadowOf(txtCover.background).createdFromResId)
 
             val epubHolder = adapter.createViewHolder(parent, 1)
             adapter.bindViewHolder(epubHolder, 2)

@@ -1,22 +1,27 @@
 package com.example.comiclab.ui.browser
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.drawable.GradientDrawable
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.doOnPreDraw
 import androidx.core.widget.NestedScrollView
@@ -35,9 +40,7 @@ import com.example.comiclab.ebook.EbookReaderProgressMapper
 import com.example.comiclab.ebook.ReaderFileDetector
 import com.example.comiclab.ui.browser.panels.captureOrdinaryBookTarget
 import com.example.comiclab.ui.browser.panels.captureOrdinaryDirectoryTarget
-import com.example.comiclab.ui.browser.panels.bindOrdinaryEbookIcon
 import com.example.comiclab.ui.browser.panels.formatOrdinaryMissingNasSubtitle
-import com.example.comiclab.ui.browser.panels.formatOrdinaryPanelDate
 import com.example.comiclab.ui.common.RoundedPopupMenu
 import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import com.example.comiclab.ui.privacy.PrivacySessionManager
@@ -147,13 +150,27 @@ internal class HomeContent(
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val coverCache = object : LruCache<String, Bitmap>(COVER_CACHE_SIZE) {}
+    private val coverCache = object : LruCache<String, Bitmap>(COVER_CACHE_SIZE) {
+        // Charge larger banner images against the same thumbnail budget.
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            val unit = HOME_COVER_MAX_SIZE * HOME_COVER_MAX_SIZE * 4
+            return (value.byteCount + unit - 1) / unit
+        }
+    }
     private val pageCounts = object : LruCache<String, Int>(COVER_CACHE_SIZE) {}
     private val failedCovers = Collections.synchronizedSet(mutableSetOf<String>())
     private val loadingCoverKeys = Collections.synchronizedSet(mutableSetOf<String>())
     private var coverTasks: BoundedKeyedTaskQueue? = null
 
     private val scrollRoot: NestedScrollView = rootView.findViewById(R.id.homeContentRoot)
+    private val sections: LinearLayout = rootView.findViewById(R.id.layoutHomeSections)
+    private val firstBook: ImageView = rootView.findViewById(R.id.imgHomeFirstBook)
+    private val emptyMessage: TextView = rootView.findViewById(R.id.tvHomeHeroEmptyMessage)
+    private val shelves = listOf<View>(
+        rootView.findViewById(R.id.cardHomeRecent),
+        rootView.findViewById(R.id.cardHomeFavorites),
+        rootView.findViewById(R.id.cardHomePaths)
+    )
     private val cardPermission: View = rootView.findViewById(R.id.cardHomePermission)
     private val btnGrantPermission: Button = rootView.findViewById(R.id.btnHomeGrantPermission)
 
@@ -184,13 +201,21 @@ internal class HomeContent(
     private val btnFavoritesRetry: Button = rootView.findViewById(R.id.btnHomeFavoritesRetry)
 
     private val btnPathsAll: View = rootView.findViewById(R.id.btnHomePathsAll)
-    private val layoutPathsGrid: View = rootView.findViewById(R.id.layoutHomePathsGrid)
-    private val layoutPathSlot0: View = rootView.findViewById(R.id.layoutHomePathSlot0)
-    private val tvPathName0: TextView = rootView.findViewById(R.id.tvHomePathName0)
-    private val tvPathMeta0: TextView = rootView.findViewById(R.id.tvHomePathMeta0)
-    private val layoutPathSlot1: View = rootView.findViewById(R.id.layoutHomePathSlot1)
-    private val tvPathName1: TextView = rootView.findViewById(R.id.tvHomePathName1)
-    private val tvPathMeta1: TextView = rootView.findViewById(R.id.tvHomePathMeta1)
+    private val listPaths: RecyclerView = rootView.findViewById(R.id.listHomePaths)
+    private val pathsAdapter = PathAdapter()
+    private val pathsLayoutManager = object : LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false) {
+        private val gap = (8 * context.resources.displayMetrics.density).roundToInt()
+
+        override fun measureChildWithMargins(child: View, widthUsed: Int, heightUsed: Int) {
+            val params = child.layoutParams as RecyclerView.LayoutParams
+            val position = getPosition(child)
+            val available = (width - gap).coerceAtLeast(2)
+            params.width = available / 2 + if (position % 2 == 0) available % 2 else 0
+            params.marginEnd = if (position == itemCount - 1) 0 else gap
+            params.resolveLayoutDirection(layoutDirection)
+            super.measureChildWithMargins(child, widthUsed, heightUsed)
+        }
+    }
     private val tvPathsEmpty: View = rootView.findViewById(R.id.tvHomePathsEmpty)
     private val layoutPathsError: View = rootView.findViewById(R.id.layoutHomePathsError)
     private val btnPathsRetry: Button = rootView.findViewById(R.id.btnHomePathsRetry)
@@ -218,6 +243,7 @@ internal class HomeContent(
 
     private var savedVerticalScrollY = 0
     private var savedRecentAnchor: HorizontalScrollAnchor? = null
+    private var savedPathsAnchor: HorizontalScrollAnchor? = null
     private var savedFavoritesAnchor: HorizontalScrollAnchor? = null
 
     private val scheduledRefresh = Runnable {
@@ -237,6 +263,9 @@ internal class HomeContent(
         listRecent.adapter = recentAdapter
         listFavorites.layoutManager = favoritesLayoutManager
         listFavorites.adapter = favoritesAdapter
+        listPaths.layoutManager = pathsLayoutManager
+        listPaths.adapter = pathsAdapter
+        listPaths.itemAnimator = null
         setAllActionEnabled(btnRecentAll, false)
         setAllActionEnabled(btnFavoritesAll, false)
         setAllActionEnabled(btnPathsAll, false)
@@ -413,6 +442,7 @@ internal class HomeContent(
         pathSectionData = SectionData.Success(emptyList())
 
         clearHeroBinding()
+        shelves.forEach { it.visibility = View.GONE }
         layoutHeroEmpty.visibility = View.GONE
         layoutHeroError.visibility = View.GONE
 
@@ -425,9 +455,8 @@ internal class HomeContent(
         layoutFavoritesEmpty.visibility = View.GONE
         layoutFavoritesError.visibility = View.GONE
 
-        layoutPathsGrid.visibility = View.GONE
-        clearPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0)
-        clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
+        listPaths.visibility = View.GONE
+        pathsAdapter.submitEntries(emptyList())
         tvPathsEmpty.visibility = View.GONE
         layoutPathsError.visibility = View.GONE
 
@@ -440,14 +469,8 @@ internal class HomeContent(
             savedVerticalScrollY = 0
             savedRecentAnchor = null
             savedFavoritesAnchor = null
+            savedPathsAnchor = null
         }
-    }
-
-    private fun clearPathSlot(slot: View, tvName: TextView, tvMeta: TextView) {
-        slot.setOnClickListener(null)
-        slot.contentDescription = null
-        tvName.text = ""
-        tvMeta.text = ""
     }
 
     private fun dismissContextMenu() {
@@ -679,6 +702,14 @@ internal class HomeContent(
     private fun renderAllSections() {
         ensureCoverQueue()
         cardPermission.visibility = if (hasStoragePermission) View.GONE else View.VISIBLE
+        // Only collapse the shelves when all three reads succeeded. Keep retry actions reachable.
+        val empty = listOf(historySectionData, favoriteSectionData, pathSectionData).all {
+            it is SectionData.Success && it.items.isEmpty()
+        }
+        shelves.forEach { it.visibility = if (empty) View.GONE else View.VISIBLE }
+        sections.gravity = if (empty) Gravity.CENTER_VERTICAL else Gravity.TOP
+        firstBook.visibility = if (empty && hasStoragePermission) View.VISIBLE else View.GONE
+        firstBook.setImageResource(if (firstBook.visibility == View.VISIBLE) R.drawable.home_first_book else 0)
         renderHistorySections()
         renderFavoritesSection()
         renderPathsSection()
@@ -707,8 +738,9 @@ internal class HomeContent(
                     clearHeroBinding()
                     layoutHeroError.visibility = View.GONE
                     layoutHeroEmpty.visibility = View.VISIBLE
-                    btnHeroBrowseNas.visibility =
-                        if (callbacks.isNasFeatureEnabled()) View.VISIBLE else View.GONE
+                    val nasEnabled = callbacks.isNasFeatureEnabled()
+                    btnHeroBrowseNas.visibility = if (nasEnabled) View.VISIBLE else View.GONE
+                    emptyMessage.setText(if (nasEnabled) R.string.home_hero_empty_message else R.string.home_empty_local)
 
                     recentAdapter.submitEntries(emptyList())
                     listRecent.visibility = View.GONE
@@ -740,8 +772,6 @@ internal class HomeContent(
         layoutHeroContent.visibility = View.VISIBLE
 
         tvHeroTitle.text = entry.title
-        val meta = buildBookMetaText(entry)
-        tvHeroMeta.text = meta
 
         val generation = displayGeneration
         val epoch = currentEpoch
@@ -758,7 +788,7 @@ internal class HomeContent(
         layoutHeroContent.setOnLongClickListener(onLongClick)
         btnHeroContinue.setOnLongClickListener(onLongClick)
 
-        applyHeroProgressAndAccessibility(entry, meta)
+        applyHeroProgressAndAccessibility(entry)
         bindCoverImage(
             imageView = imgHeroCover,
             bindingPrefix = "HERO",
@@ -780,18 +810,23 @@ internal class HomeContent(
                     if (refreshedProgress != HomeBookProgress.Hidden) {
                         val updatedEntry = currentHero.copy(progress = refreshedProgress)
                         heroEntry = updatedEntry
-                        applyHeroProgressAndAccessibility(updatedEntry, buildBookMetaText(updatedEntry))
+                        applyHeroProgressAndAccessibility(updatedEntry)
                     }
                 }
             }
         )
     }
 
-    private fun applyHeroProgressAndAccessibility(entry: HomeBookEntry, meta: String) {
+    private fun applyHeroProgressAndAccessibility(entry: HomeBookEntry) {
+        val notice = if (entry.progress is HomeBookProgress.MissingNasCache) {
+            context.getString(R.string.home_nas_cache_redownload)
+        } else null
+        tvHeroMeta.text = notice
+        tvHeroMeta.visibility = if (notice == null) View.GONE else View.VISIBLE
         val progressLabel = bindProgressViews(entry.progress, progressHero, tvHeroProgressText)
-        val a11yDetails = if (progressLabel != null) "$meta, $progressLabel" else meta
-        layoutHeroContent.contentDescription =
-            context.getString(R.string.home_a11y_book_summary, entry.title, a11yDetails)
+        layoutHeroContent.contentDescription = (notice ?: progressLabel)?.let {
+            context.getString(R.string.home_a11y_book_summary, entry.title, it)
+        } ?: entry.title
         btnHeroContinue.contentDescription =
             context.getString(R.string.home_a11y_continue_reading_book, entry.title)
     }
@@ -823,49 +858,43 @@ internal class HomeContent(
     }
 
     private fun renderPathsSection() {
-        when (val state = pathSectionData) {
-            SectionData.Failure -> {
-                layoutPathsGrid.visibility = View.GONE
-                clearPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0)
-                clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
-                tvPathsEmpty.visibility = View.GONE
-                layoutPathsError.visibility = View.VISIBLE
-                setAllActionEnabled(btnPathsAll, false)
-            }
+        val entries = (pathSectionData as? SectionData.Success)?.items
+        pathsAdapter.submitEntries(entries.orEmpty())
+        listPaths.visibility = if (entries.isNullOrEmpty()) View.GONE else View.VISIBLE
+        tvPathsEmpty.visibility = if (entries != null && entries.isEmpty()) View.VISIBLE else View.GONE
+        layoutPathsError.visibility = if (entries == null) View.VISIBLE else View.GONE
+        setAllActionEnabled(btnPathsAll, entries != null)
+    }
 
-            is SectionData.Success -> {
-                layoutPathsError.visibility = View.GONE
-                val entries = state.items
-                setAllActionEnabled(btnPathsAll, true)
-                if (entries.isEmpty()) {
-                    layoutPathsGrid.visibility = View.GONE
-                    clearPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0)
-                    clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
-                    tvPathsEmpty.visibility = View.VISIBLE
-                    return
-                }
+    private class PathHolder(view: View) : RecyclerView.ViewHolder(view) {
+        val name: TextView = view.findViewById(R.id.tvHomePathName)
+        val meta: TextView = view.findViewById(R.id.tvHomePathMeta)
+    }
 
-                tvPathsEmpty.visibility = View.GONE
-                layoutPathsGrid.visibility = View.VISIBLE
-                val duplicateNames = entries
-                    .groupingBy { it.item.directory.name }
-                    .eachCount()
-                    .filterValues { it > 1 }
-                    .keys
-                val topTwo = entries.take(2)
-                bindPathSlot(layoutPathSlot0, tvPathName0, tvPathMeta0, topTwo[0], duplicateNames)
-                if (topTwo.size > 1) {
-                    layoutPathSlot1.visibility = View.VISIBLE
-                    layoutPathSlot1.isClickable = true
-                    layoutPathSlot1.isFocusable = true
-                    bindPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1, topTwo[1], duplicateNames)
-                } else {
-                    clearPathSlot(layoutPathSlot1, tvPathName1, tvPathMeta1)
-                    layoutPathSlot1.isClickable = false
-                    layoutPathSlot1.isFocusable = false
-                    layoutPathSlot1.visibility = View.INVISIBLE
-                }
-            }
+    private inner class PathAdapter : RecyclerView.Adapter<PathHolder>() {
+        private var entries = emptyList<HomePathEntry>()
+        private var duplicateNames = emptySet<String>()
+
+        fun submitEntries(items: List<HomePathEntry>) {
+            entries = items
+            duplicateNames = items.groupingBy { it.item.directory.name }.eachCount().filterValues { it > 1 }.keys
+            notifyDataSetChanged()
+        }
+
+        override fun getItemCount() = entries.size
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+            PathHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_home_path, parent, false))
+
+        override fun onBindViewHolder(holder: PathHolder, position: Int) {
+            bindPathSlot(holder.itemView, holder.name, holder.meta, entries[position], duplicateNames)
+        }
+
+        override fun onViewRecycled(holder: PathHolder) {
+            holder.itemView.setOnClickListener(null)
+            holder.itemView.contentDescription = null
+            holder.name.text = ""
+            holder.meta.text = ""
         }
     }
 
@@ -907,25 +936,6 @@ internal class HomeContent(
     private fun setAllActionEnabled(view: View, enabled: Boolean) {
         view.isEnabled = enabled
         view.alpha = if (enabled) 1f else DISABLED_ACTION_ALPHA
-    }
-
-    private fun buildBookMetaText(entry: HomeBookEntry): String {
-        if (entry.progress is HomeBookProgress.MissingNasCache) {
-            return formatOrdinaryMissingNasSubtitle(context, entry.timestamp)
-        }
-        val sourceLabel = when (entry.domain) {
-            PrivacyAccessGuard.OrdinaryBookDomain.NAS_CACHE -> context.getString(R.string.source_nas)
-            PrivacyAccessGuard.OrdinaryBookDomain.LOCAL -> context.getString(R.string.home_source_local)
-        }
-        return if (entry.timestamp > 0L) {
-            context.getString(
-                R.string.home_hero_meta_two,
-                sourceLabel,
-                formatOrdinaryPanelDate(context, entry.timestamp)
-            )
-        } else {
-            sourceLabel
-        }
     }
 
     private fun buildShelfMetaText(entry: HomeBookEntry): String {
@@ -1131,10 +1141,36 @@ internal class HomeContent(
     }
 
     private fun setCoverPlaceholder(imageView: ImageView) {
+        imageView.background = null
+        if (imageView === imgHeroCover) {
+            layoutHeroContent.backgroundTintList = null
+            imageView.foreground = null
+        }
         imageView.contentDescription = null
         imageView.scaleType = ImageView.ScaleType.CENTER_INSIDE
         imageView.imageTintList = AppCompatResources.getColorStateList(context, R.color.comiclab_icon)
         imageView.setImageResource(R.drawable.png_press_package_icon)
+    }
+
+    private fun showCover(imageView: ImageView, cover: Bitmap) {
+        imageView.imageTintList = null
+        imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+        imageView.setImageBitmap(cover)
+        if (imageView !== imgHeroCover) return
+
+        // A small sample from the existing thumbnail keeps the text side opaque in both themes.
+        val base = context.getColor(R.color.home_tint)
+        val tint = if (cover.config == Bitmap.Config.HARDWARE) base else {
+            ColorUtils.blendARGB(base, cover.getPixel(cover.width / 4, cover.height / 2), 0.1f)
+        }
+        val color = ColorUtils.setAlphaComponent(tint, 255)
+        layoutHeroContent.backgroundTintList = ColorStateList.valueOf(color)
+        imageView.foreground = GradientDrawable().apply {
+            orientation = if (context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+                GradientDrawable.Orientation.RIGHT_LEFT
+            } else GradientDrawable.Orientation.LEFT_RIGHT
+            setColors(intArrayOf(color, ColorUtils.setAlphaComponent(color, 0)), floatArrayOf(0f, 0.38f))
+        }
     }
 
     private fun bindCoverImage(
@@ -1143,23 +1179,41 @@ internal class HomeContent(
         entry: HomeBookEntry,
         generation: Int,
         epoch: Long,
+        ebookCover: TextView? = null,
         onDecodedPageCount: (Int) -> Unit
     ) {
         cancelCoverBind(imageView)
+        ebookCover?.visibility = View.GONE
+        ebookCover?.text = ""
         if (entry.target is PrivacyAccessGuard.OrdinaryBookRemovalTarget.MissingNasCache) {
-            setCoverPlaceholder(imageView)
             return
         }
         if (ReaderFileDetector.isEbook(entry.file)) {
-            bindOrdinaryEbookIcon(context, imageView, entry.file)
+            if (ebookCover == null) {
+                imageView.imageTintList = null
+                imageView.scaleType = ImageView.ScaleType.FIT_CENTER
+                imageView.setImageResource(R.drawable.home_first_book)
+            } else {
+                ebookCover.visibility = View.VISIBLE
+                ebookCover.text = entry.title
+                imageView.setImageDrawable(null)
+                val color = when (Math.floorMod(entry.title.hashCode(), 3)) {
+                    0 -> R.color.home_book_pine
+                    1 -> R.color.home_book_dusk
+                    else -> R.color.home_book_ocean
+                }
+                imageView.setBackgroundColor(context.getColor(color))
+            }
             return
         }
 
         val versionKey = entry.versionKey
+        val maxSize = if (imageView === imgHeroCover) HERO_COVER_MAX_SIZE else HOME_COVER_MAX_SIZE
+        val coverKey = "$maxSize|$versionKey"
         val bindingKey = "$bindingPrefix|$versionKey"
         imageView.tag = bindingKey
 
-        val cachedCover = coverCache.get(versionKey)
+        val cachedCover = coverCache.get(coverKey)
         val cachedPages = pageCounts.get(versionKey)
         if (cachedCover != null) {
             if (!isEntryActionValid(entry, generation, epoch)) {
@@ -1167,14 +1221,12 @@ internal class HomeContent(
                 setCoverPlaceholder(imageView)
                 return
             }
-            imageView.imageTintList = null
-            imageView.scaleType = ImageView.ScaleType.CENTER_CROP
-            imageView.setImageBitmap(cachedCover)
+            showCover(imageView, cachedCover)
             if (cachedPages != null) {
                 onDecodedPageCount(cachedPages)
                 return
             }
-        } else if (versionKey in failedCovers && cachedPages != null) {
+        } else if (coverKey in failedCovers && cachedPages != null) {
             onDecodedPageCount(cachedPages)
             return
         }
@@ -1186,9 +1238,9 @@ internal class HomeContent(
             key = bindingKey,
             onRejected = { loadingCoverKeys.remove(bindingKey) }
         ) { isActive ->
-            var cover = coverCache.get(versionKey)
+            var cover = coverCache.get(coverKey)
             var totalPages = pageCounts.get(versionKey)
-            val needsScan = totalPages == null || (cover == null && versionKey !in failedCovers)
+            val needsScan = totalPages == null || (cover == null && coverKey !in failedCovers)
             if (needsScan) {
                 if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)) {
                     loadingCoverKeys.remove(bindingKey)
@@ -1203,7 +1255,7 @@ internal class HomeContent(
                 val firstEntry = entries.firstOrNull()
                 cover = firstEntry?.let { entryName ->
                     runCatching {
-                        ComicArchive.decodeImage(entry.file, entryName, HOME_COVER_MAX_SIZE, appContext.cacheDir)
+                        ComicArchive.decodeImage(entry.file, entryName, maxSize, appContext.cacheDir)
                     }.getOrNull()
                 }
                 if (destroyed || !isShowing || !isActive() ||
@@ -1214,9 +1266,9 @@ internal class HomeContent(
                 }
                 pageCounts.put(versionKey, totalPages)
                 if (cover != null) {
-                    coverCache.put(versionKey, cover)
+                    coverCache.put(coverKey, cover)
                 } else {
-                    failedCovers.add(versionKey)
+                    failedCovers.add(coverKey)
                 }
             }
 
@@ -1238,9 +1290,7 @@ internal class HomeContent(
                     return@post
                 }
                 if (resolvedCover != null) {
-                    imageView.imageTintList = null
-                    imageView.scaleType = ImageView.ScaleType.CENTER_CROP
-                    imageView.setImageBitmap(resolvedCover)
+                    showCover(imageView, resolvedCover)
                 } else {
                     setCoverPlaceholder(imageView)
                 }
@@ -1257,6 +1307,9 @@ internal class HomeContent(
         }
         if (favoritesAdapter.itemCount > 0 && listFavorites.visibility == View.VISIBLE) {
             captureHorizontalAnchor(favoritesLayoutManager)?.let { savedFavoritesAnchor = it }
+        }
+        if (pathsAdapter.itemCount > 0 && listPaths.visibility == View.VISIBLE) {
+            captureHorizontalAnchor(pathsLayoutManager)?.let { savedPathsAnchor = it }
         }
     }
 
@@ -1289,6 +1342,7 @@ internal class HomeContent(
             }
         }
         restoreHorizontalAnchor(recentLayoutManager, savedRecentAnchor, recentAdapter.itemCount)
+        restoreHorizontalAnchor(pathsLayoutManager, savedPathsAnchor, pathsAdapter.itemCount)
         restoreHorizontalAnchor(favoritesLayoutManager, savedFavoritesAnchor, favoritesAdapter.itemCount)
     }
 
@@ -1329,6 +1383,7 @@ internal class HomeContent(
 
         override fun onViewRecycled(holder: BookViewHolder) {
             cancelCoverBind(holder.imgCover)
+            holder.ebookCover.text = ""
             holder.progress.tag = null
             holder.progress.visibility = View.GONE
             holder.progress.max = 1
@@ -1367,6 +1422,7 @@ internal class HomeContent(
 
             bindCoverImage(
                 imageView = holder.imgCover,
+                ebookCover = holder.ebookCover,
                 bindingPrefix = "${section.name}#${holder.bindingId}",
                 entry = entry,
                 generation = bindGen,
@@ -1413,6 +1469,7 @@ internal class HomeContent(
 
         inner class BookViewHolder(itemView: View, val bindingId: Int) : RecyclerView.ViewHolder(itemView) {
             val imgCover: ImageView = itemView.findViewById(R.id.imgHomeBookCover)
+            val ebookCover: TextView = itemView.findViewById(R.id.tvHomeEbookCover)
             val progress: ProgressBar = itemView.findViewById(R.id.progressHomeBook)
             val tvTitle: TextView = itemView.findViewById(R.id.tvHomeBookTitle)
             val tvMeta: TextView = itemView.findViewById(R.id.tvHomeBookMeta)
@@ -1422,6 +1479,7 @@ internal class HomeContent(
     companion object {
         private const val COVER_CACHE_SIZE = 40
         private const val HOME_COVER_MAX_SIZE = 256
+        private const val HERO_COVER_MAX_SIZE = 300
         private const val COVER_THREAD_COUNT = 2
         private const val CONTEXT_MENU_WIDTH_DP = 148
         private const val DISABLED_ACTION_ALPHA = 0.4f

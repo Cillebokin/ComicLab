@@ -153,6 +153,7 @@ internal fun bindOrdinaryPanelProgressBar(
 
 internal fun bindOrdinaryEbookIcon(context: Context, imgCover: ImageView, file: File) {
     imgCover.tag = null
+    imgCover.setBackgroundResource(R.drawable.bg_file_cover_placeholder)
     imgCover.contentDescription = context.getString(R.string.ebook_cover)
     imgCover.scaleType = ImageView.ScaleType.CENTER_INSIDE
     imgCover.imageTintList = AppCompatResources.getColorStateList(context, R.color.comiclab_icon)

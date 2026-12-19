@@ -189,6 +189,7 @@ class ReadingHistoryAdapter internal constructor(
 
     private fun clearInvalidRow(holder: HistoryViewHolder) {
         cancelHolderCoverTask(holder)
+        holder.imgCover.setBackgroundResource(R.color.comiclab_thumbnail_backdrop)
         holder.imgCover.setImageDrawable(null)
         holder.imgCover.imageTintList = null
         holder.imgCover.contentDescription = null
@@ -249,6 +250,7 @@ class ReadingHistoryAdapter internal constructor(
                     holder.progress.progress = 0
                     holder.progress.contentDescription = null
                     holder.imgCover.tag = null
+                    holder.imgCover.setBackgroundResource(R.drawable.bg_file_cover_placeholder)
                     holder.imgCover.scaleType = ImageView.ScaleType.CENTER_INSIDE
                     holder.imgCover.imageTintList = AppCompatResources.getColorStateList(
                         context,
@@ -452,6 +454,7 @@ class ReadingHistoryAdapter internal constructor(
         cacheKey: String
     ) {
         val file = item.file
+        imgCover.setBackgroundResource(R.color.comiclab_thumbnail_backdrop)
         imgCover.scaleType = ImageView.ScaleType.CENTER_INSIDE
         imgCover.imageTintList = AppCompatResources.getColorStateList(
             context,
@@ -537,6 +540,7 @@ class ReadingHistoryAdapter internal constructor(
 
     private fun bindCover(item: ReadingHistoryStore.Item, imgCover: ImageView) {
         val file = item.file
+        imgCover.setBackgroundResource(R.color.comiclab_thumbnail_backdrop)
         imgCover.scaleType = ImageView.ScaleType.CENTER_INSIDE
         imgCover.imageTintList = AppCompatResources.getColorStateList(
             context,

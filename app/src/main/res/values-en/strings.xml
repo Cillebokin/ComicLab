@@ -650,12 +650,13 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="home_action_browse_nas">Browse NAS</string>
     <string name="home_action_grant_storage">Grant storage access</string>
     <string name="home_permission_banner_message">All files access is not granted. Local items are hidden; available NAS cache remains accessible</string>
-    <string name="home_hero_empty_title">No reading history yet</string>
-    <string name="home_hero_empty_message">Choose a comic or ebook from local storage or NAS to start reading</string>
+    <string name="home_hero_empty_title">Open your first book</string>
+    <string name="home_hero_empty_message">Choose a comic or ebook from your device or NAS</string>
+    <string name="home_empty_local">Choose a comic or ebook from your device</string>
     <string name="home_recent_empty_message">No other recent reads</string>
     <string name="home_favorites_empty_message">No favorite books yet. Favorite items from folders or previews</string>
     <string name="home_paths_empty_message">No favorite local folders yet</string>
-    <string name="home_progress_pages">Read %1$d / %2$d pages</string>
+    <string name="home_progress_pages">%1$d / %2$d</string>
     <string name="home_progress_percent">Read %1$d%%</string>
     <string name="home_hero_meta_two">%1$s · %2$s</string>
     <string name="home_menu_remove_history">Remove from history</string>

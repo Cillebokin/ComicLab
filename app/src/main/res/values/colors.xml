@@ -29,4 +29,9 @@
     <color name="comiclab_divider">#E5E7EB</color>
     <color name="comiclab_divider_subtle">#E6E6E6</color>
     <color name="comiclab_danger">#E5484D</color>
+    <color name="home_blue">#1246D9</color>
+    <color name="home_tint">#E6EFFF</color>
+    <color name="home_book_pine">#17615F</color>
+    <color name="home_book_dusk">#8E443F</color>
+    <color name="home_book_ocean">#274881</color>
 </resources>

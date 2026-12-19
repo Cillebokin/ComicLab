@@ -162,6 +162,11 @@ class HomeNavigationRobolectricTest {
             controller.start().resume().visible()
             awaitHomeSnapshot(activity)
             assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+            val title = activity.findViewById<TextView>(R.id.tvBrowserTitle)
+            assertEquals(View.VISIBLE, title.visibility)
+            assertFalse(title.typeface.isItalic)
+            assertTrue(title.compoundDrawablesRelative.all { it == null })
+            assertTrue(activity.findViewById<View>(R.id.layoutHeaderCard).background != null)
             assertEquals(1, count.get())
             controller.pause().stop().destroy()
         }
@@ -175,6 +180,7 @@ class HomeNavigationRobolectricTest {
             controller.start().resume().visible()
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.tvBrowserTitle).visibility)
             assertEquals(0, count.get())
             controller.pause().stop().destroy()
         }
@@ -217,6 +223,7 @@ class HomeNavigationRobolectricTest {
             controller.start().resume().visible()
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(activity.findViewById<View>(R.id.btnSourceNas).isSelected)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.tvBrowserTitle).visibility)
             assertEquals(0, count.get())
             controller.pause().stop().destroy()
         }
@@ -258,10 +265,17 @@ class HomeNavigationRobolectricTest {
                 shadowOf(Looper.getMainLooper()).idle()
             }
 
-            // 3 visible tabs at wide width -> ideal 287dp
+            // 3 visible tabs at wide width -> ideal 287dp, full 48dp touch height with 40dp inner thumb
             layoutDock(600, View.LAYOUT_DIRECTION_LTR)
             assertEquals(View.VISIBLE, btnNas.visibility)
             assertEquals(287, track.width)
+            assertEquals(48, btnNas.height)
+            assertEquals(48, btnHome.height)
+            assertEquals(48, btnLocal.height)
+            assertEquals(40, thumb.height)
+            val titleRow = activity.findViewById<View>(R.id.linearLayoutTitle)
+            assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, titleRow.layoutParams.height)
+            assertTrue(titleRow.minimumHeight >= 28)
             assertEquals(btnHome.width, thumb.width)
             assertEquals(
                 (buttons.left + btnHome.left - thumb.left).toFloat(),
@@ -787,7 +801,13 @@ class HomeNavigationRobolectricTest {
             awaitHomeSnapshot(activity)
 
             // 2. Valid favorite path click -> jumps once directly to LOCAL directory.
-            activity.findViewById<View>(R.id.layoutHomePathSlot0).performClick()
+            val paths = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.listHomePaths)
+            paths.measure(
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST)
+            )
+            paths.layout(0, 0, paths.measuredWidth, paths.measuredHeight)
+            paths.findViewHolderForAdapterPosition(0)!!.itemView.performClick()
             activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)

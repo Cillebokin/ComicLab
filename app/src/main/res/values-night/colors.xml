@@ -27,4 +27,6 @@
     <color name="comiclab_divider">#334155</color>
     <color name="comiclab_divider_subtle">#334155</color>
     <color name="comiclab_danger">#F87171</color>
+    <color name="home_blue">#A3C5FF</color>
+    <color name="home_tint">#213C67</color>
 </resources>

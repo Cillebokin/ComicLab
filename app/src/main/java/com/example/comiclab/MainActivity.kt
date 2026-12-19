@@ -2819,7 +2819,7 @@ class MainActivity : AppCompatActivity() {
         val isNas = targetPage == MainPage.NAS && nasVisible
         val isHome = targetPage == MainPage.HOME || (targetPage == MainPage.NAS && !nasVisible)
         val isLocal = targetPage == MainPage.LOCAL
-        val activeColor = getColor(R.color.comiclab_text_on_accent)
+        val activeColor = getColor(R.color.home_blue)
         val inactiveColor = getColor(R.color.comiclab_text_secondary)
         val nasColor = if (isNas) activeColor else inactiveColor
         val homeColor = if (isHome) activeColor else inactiveColor
