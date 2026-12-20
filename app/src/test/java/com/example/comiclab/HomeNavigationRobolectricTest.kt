@@ -7,8 +7,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.ListView
 import android.widget.TextView
 import com.example.comiclab.core.nas.NasCachedArchiveStore
@@ -163,10 +165,19 @@ class HomeNavigationRobolectricTest {
             awaitHomeSnapshot(activity)
             assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
             val title = activity.findViewById<TextView>(R.id.tvBrowserTitle)
+            assertEquals(1, title.maxLines)
             assertEquals(View.VISIBLE, title.visibility)
             assertFalse(title.typeface.isItalic)
             assertTrue(title.compoundDrawablesRelative.all { it == null })
             assertTrue(activity.findViewById<View>(R.id.layoutHeaderCard).background != null)
+            assertNotNull(activity.findViewById<ImageView>(R.id.ivSourceHomeIcon).imageTintList)
+            for (id in listOf(R.id.btnHomeRecentAll, R.id.btnHomeFavoritesAll, R.id.btnHomePathsAll)) {
+                val action = activity.findViewById<TextView>(id)
+                assertNotNull(action.compoundDrawablesRelative[2])
+                val heading = (action.parent as ViewGroup).getChildAt(0) as TextView
+                assertEquals(View.TEXT_ALIGNMENT_VIEW_START, heading.textAlignment)
+                assertNotNull(heading.compoundDrawablesRelative[0])
+            }
             assertEquals(1, count.get())
             controller.pause().stop().destroy()
         }
@@ -325,6 +336,8 @@ class HomeNavigationRobolectricTest {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
             assertEquals("Local", activity.findViewById<TextView>(R.id.tvSourceLocalLabel).text.toString())
+            assertEquals("Continue", activity.findViewById<TextView>(R.id.btnHomeHeroContinue).text.toString())
+            assertEquals("Continue reading", activity.getString(R.string.continue_reading))
             assertEquals("Local", activity.findViewById<View>(R.id.btnSourceLocal).contentDescription.toString())
         }
     }

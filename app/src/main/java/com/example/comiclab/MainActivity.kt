@@ -50,6 +50,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
 import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.doOnPreDraw
+import androidx.core.view.isVisible
 import com.example.comiclab.core.settings.ComicLabProgressFileVersion
 import com.example.comiclab.core.store.FavoriteComicStore
 import com.example.comiclab.core.store.FavoritePathStore
@@ -2752,7 +2753,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncScrimAccessibility() {
         if (!::sourceSwitchDock.isInitialized || !::readingHistoryScrim.isInitialized) return
         sourceSwitchDock.importantForAccessibility =
-            if (readingHistoryScrim.visibility == View.VISIBLE) {
+            if (readingHistoryScrim.isVisible) {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             } else {
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -2760,14 +2761,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sourceSwitchButtonFor(targetPage: MainPage): View = when (targetPage) {
-        MainPage.NAS -> if (sourceNasButton.visibility == View.VISIBLE) sourceNasButton else sourceHomeButton
+        MainPage.NAS -> if (sourceNasButton.isVisible) sourceNasButton else sourceHomeButton
         MainPage.HOME -> sourceHomeButton
         MainPage.LOCAL -> sourceLocalButton
     }
 
     private fun syncSourceSwitchTrackWidth() {
         if (!::sourceSwitchTrack.isInitialized || !::sourceSwitchDock.isInitialized) return
-        val visibleCount = if (sourceNasButton.visibility == View.VISIBLE) 3 else 2
+        val visibleCount = if (sourceNasButton.isVisible) 3 else 2
         val segmentWidthPx = resources.getDimensionPixelSize(R.dimen.file_source_switch_segment_width)
         val paddingPx = (sourceSwitchTrack.paddingStart + sourceSwitchTrack.paddingEnd)
             .takeIf { it > 0 }
@@ -2815,7 +2816,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSourceSwitchAppearance(targetPage: MainPage, animate: Boolean = true) {
-        val nasVisible = sourceNasButton.visibility == View.VISIBLE
+        val nasVisible = sourceNasButton.isVisible
         val isNas = targetPage == MainPage.NAS && nasVisible
         val isHome = targetPage == MainPage.HOME || (targetPage == MainPage.NAS && !nasVisible)
         val isLocal = targetPage == MainPage.LOCAL

@@ -47,6 +47,11 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="12dp"
+                android:autoSizeMaxTextSize="@dimen/text_app_title"
+                android:autoSizeStepGranularity="1px"
+                android:maxLines="1"
                 android:fontFamily="sans-serif-medium"
                 android:includeFontPadding="false"
                 android:letterSpacing="-0.02"
@@ -600,6 +605,7 @@
 
             <LinearLayout
                 android:id="@+id/sourceSwitchButtons"
+                android:baselineAligned="false"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:orientation="horizontal">
@@ -622,7 +628,7 @@
                         android:layout_height="16dp"
                         android:contentDescription="@null"
                         android:src="@drawable/ic_nas_server"
-                        android:tint="@color/comiclab_text_secondary" />
+                        app:tint="@color/comiclab_text_secondary" />
 
                     <TextView
                         android:id="@+id/tvSourceNasLabel"
@@ -655,7 +661,7 @@
                         android:layout_height="16dp"
                         android:contentDescription="@null"
                         android:src="@drawable/ic_source_home"
-                        android:tint="@color/comiclab_text_on_accent" />
+                        app:tint="@color/comiclab_text_on_accent" />
 
                     <TextView
                         android:id="@+id/tvSourceHomeLabel"
@@ -688,7 +694,7 @@
                         android:layout_height="16dp"
                         android:contentDescription="@null"
                         android:src="@drawable/ic_source_phone"
-                        android:tint="@color/comiclab_text_secondary" />
+                        app:tint="@color/comiclab_text_secondary" />
 
                     <TextView
                         android:id="@+id/tvSourceLocalLabel"

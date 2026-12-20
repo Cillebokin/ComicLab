@@ -22,8 +22,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.get
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.doOnPreDraw
+import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.OrientationHelper
@@ -328,12 +330,14 @@ internal class HomeContent(
             return
         }
         captureScrollAnchors()
-        concealInternal(clearAnchors = false)
+        concealInternal(clearAnchors = false, keepShelves = true)
         isShowing = false
     }
 
     fun onStop() {
-        if (!isShowing && activeContextMenu == null && runningSnapshot == null) {
+        if (!isShowing && activeContextMenu == null && runningSnapshot == null &&
+            recentAdapter.itemCount == 0 && favoritesAdapter.itemCount == 0 && pathsAdapter.itemCount == 0
+        ) {
             unregisterProgressListeners()
             return
         }
@@ -396,7 +400,7 @@ internal class HomeContent(
         return BoundedKeyedTaskQueue(COVER_THREAD_COUNT).also { coverTasks = it }
     }
 
-    private fun concealInternal(clearAnchors: Boolean) {
+    private fun concealInternal(clearAnchors: Boolean, keepShelves: Boolean = false) {
         displayedForCapture = false
         displayGeneration++
         pendingRefresh = false
@@ -410,7 +414,7 @@ internal class HomeContent(
         coverCache.evictAll()
         pageCounts.evictAll()
         failedCovers.clear()
-        clearDisplayedContent(clearAnchors)
+        clearDisplayedContent(clearAnchors, keepShelves)
     }
 
     private fun cancelRunningSnapshot() {
@@ -437,27 +441,30 @@ internal class HomeContent(
         hideFileReadingProgressBar(progressHero)
     }
 
-    private fun clearDisplayedContent(clearAnchors: Boolean) {
+    private fun clearDisplayedContent(clearAnchors: Boolean, keepShelves: Boolean) {
         historySectionData = SectionData.Success(emptyList())
         favoriteSectionData = SectionData.Success(emptyList())
         pathSectionData = SectionData.Success(emptyList())
 
         clearHeroBinding()
-        shelves.forEach { it.visibility = View.GONE }
+        shelves.forEach { it.visibility = if (keepShelves && it.isVisible) View.INVISIBLE else View.GONE }
         layoutHeroEmpty.visibility = View.GONE
         layoutHeroError.visibility = View.GONE
 
-        recentAdapter.submitEntries(emptyList())
-        favoritesAdapter.submitEntries(emptyList())
-        listRecent.visibility = View.GONE
+        // Tab changes hide the rows until a fresh, permission-checked snapshot arrives.
+        if (!keepShelves) {
+            recentAdapter.submitEntries(emptyList())
+            favoritesAdapter.submitEntries(emptyList())
+            pathsAdapter.submitEntries(emptyList())
+            listRecent.visibility = View.GONE
+            listFavorites.visibility = View.GONE
+            listPaths.visibility = View.GONE
+        }
         tvRecentEmpty.visibility = View.GONE
         layoutRecentError.visibility = View.GONE
-        listFavorites.visibility = View.GONE
         layoutFavoritesEmpty.visibility = View.GONE
         layoutFavoritesError.visibility = View.GONE
 
-        listPaths.visibility = View.GONE
-        pathsAdapter.submitEntries(emptyList())
         tvPathsEmpty.visibility = View.GONE
         layoutPathsError.visibility = View.GONE
 
@@ -523,6 +530,11 @@ internal class HomeContent(
         if (canApply) {
             if (displayedForCapture) {
                 captureScrollAnchors()
+            }
+            if (hasStoragePermission != result.hasStoragePermission) {
+                recentAdapter.submitEntries(emptyList())
+                favoritesAdapter.submitEntries(emptyList())
+                pathsAdapter.submitEntries(emptyList())
             }
             hasStoragePermission = result.hasStoragePermission
             historySectionData = result.historyData
@@ -710,7 +722,7 @@ internal class HomeContent(
         shelves.forEach { it.visibility = if (empty) View.GONE else View.VISIBLE }
         sections.gravity = if (empty) Gravity.CENTER_VERTICAL else Gravity.TOP
         firstBook.visibility = if (empty && hasStoragePermission) View.VISIBLE else View.GONE
-        firstBook.setImageResource(if (firstBook.visibility == View.VISIBLE) R.drawable.home_first_book else 0)
+        firstBook.setImageResource(if (firstBook.isVisible) R.drawable.home_first_book else 0)
         renderHistorySections()
         renderFavoritesSection()
         renderPathsSection()
@@ -796,7 +808,7 @@ internal class HomeContent(
             entry = entry,
             generation = generation,
             epoch = epoch,
-            onDecodedPageCount = { resolvedTotal ->
+            onDecodedPageCount = { resolvedTotal, _ ->
                 val currentHero = heroEntry ?: return@bindCoverImage
                 if (currentHero.versionKey == entry.versionKey &&
                     currentHero.progress is HomeBookProgress.Hidden &&
@@ -876,7 +888,11 @@ internal class HomeContent(
         private var entries = emptyList<HomePathEntry>()
         private var duplicateNames = emptySet<String>()
 
+        private var boundEpoch = currentEpoch
+
         fun submitEntries(items: List<HomePathEntry>) {
+            if (boundEpoch == currentEpoch && entries == items) return
+            boundEpoch = currentEpoch
             entries = items
             duplicateNames = items.groupingBy { it.item.directory.name }.eachCount().filterValues { it > 1 }.keys
             notifyDataSetChanged()
@@ -888,7 +904,7 @@ internal class HomeContent(
             PathHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_home_path, parent, false))
 
         override fun onBindViewHolder(holder: PathHolder, position: Int) {
-            bindPathSlot(holder.itemView, holder.name, holder.meta, entries[position], duplicateNames)
+            bindPathSlot(holder, entries[position], duplicateNames)
         }
 
         override fun onViewRecycled(holder: PathHolder) {
@@ -900,29 +916,28 @@ internal class HomeContent(
     }
 
     private fun bindPathSlot(
-        slot: View,
-        tvName: TextView,
-        tvMeta: TextView,
+        holder: PathHolder,
         entry: HomePathEntry,
         duplicateNames: Set<String>
     ) {
         val dirName = entry.item.directory.name
         val displayName = dirName.ifBlank { entry.item.directory.absolutePath }
         val localLabel = context.getString(R.string.home_source_local)
-        val parentName = entry.item.directory.parentFile?.name?.takeIf { it.isNotBlank() }
-        val metaText = if (dirName in duplicateNames && parentName != null) {
+        val parentName = entry.item.directory.parentFile?.name?.takeIf { dirName in duplicateNames && it.isNotBlank() }
+        val metaText = if (parentName != null) {
             context.getString(R.string.home_hero_meta_two, localLabel, parentName)
         } else {
             localLabel
         }
-        tvName.text = displayName
-        tvMeta.text = metaText
-        slot.contentDescription = context.getString(R.string.home_a11y_folder_summary, displayName, metaText)
+        holder.name.text = displayName
+        holder.meta.text = parentName ?: localLabel
+        holder.itemView.contentDescription = context.getString(R.string.home_a11y_folder_summary, displayName, metaText)
 
-        val generation = displayGeneration
         val epoch = currentEpoch
-        slot.setOnClickListener {
-            if (!isOperational() || generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch) {
+        holder.itemView.setOnClickListener {
+            if (!isOperational() || !displayedForCapture || epoch != PrivacySessionManager.sessionEpoch ||
+                holder.bindingAdapterPosition == RecyclerView.NO_POSITION
+            ) {
                 return@setOnClickListener
             }
             if (PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(context, entry.target)) {
@@ -1162,7 +1177,7 @@ internal class HomeContent(
         // A small sample from the existing thumbnail keeps the text side opaque in both themes.
         val base = context.getColor(R.color.home_tint)
         val tint = if (cover.config == Bitmap.Config.HARDWARE) base else {
-            ColorUtils.blendARGB(base, cover.getPixel(cover.width / 4, cover.height / 2), 0.1f)
+            ColorUtils.blendARGB(base, cover[cover.width / 4, cover.height / 2], 0.1f)
         }
         val color = ColorUtils.setAlphaComponent(tint, 255)
         layoutHeroContent.backgroundTintList = ColorStateList.valueOf(color)
@@ -1181,7 +1196,7 @@ internal class HomeContent(
         generation: Int,
         epoch: Long,
         ebookCover: TextView? = null,
-        onDecodedPageCount: (Int) -> Unit
+        onDecodedPageCount: (Int, Boolean) -> Unit
     ) {
         cancelCoverBind(imageView)
         ebookCover?.visibility = View.GONE
@@ -1224,11 +1239,11 @@ internal class HomeContent(
             }
             showCover(imageView, cachedCover)
             if (cachedPages != null) {
-                onDecodedPageCount(cachedPages)
+                onDecodedPageCount(cachedPages, true)
                 return
             }
         } else if (coverKey in failedCovers && cachedPages != null) {
-            onDecodedPageCount(cachedPages)
+            onDecodedPageCount(cachedPages, false)
             return
         }
 
@@ -1295,7 +1310,7 @@ internal class HomeContent(
                 } else {
                     setCoverPlaceholder(imageView)
                 }
-                onDecodedPageCount(resolvedCount)
+                onDecodedPageCount(resolvedCount, resolvedCover != null)
             }
         }
     }
@@ -1303,13 +1318,13 @@ internal class HomeContent(
     private fun captureScrollAnchors() {
         if (!displayedForCapture) return
         savedVerticalScrollY = scrollRoot.scrollY
-        if (recentAdapter.itemCount > 0 && listRecent.visibility == View.VISIBLE) {
+        if (recentAdapter.itemCount > 0 && listRecent.isVisible) {
             captureHorizontalAnchor(recentLayoutManager)?.let { savedRecentAnchor = it }
         }
-        if (favoritesAdapter.itemCount > 0 && listFavorites.visibility == View.VISIBLE) {
+        if (favoritesAdapter.itemCount > 0 && listFavorites.isVisible) {
             captureHorizontalAnchor(favoritesLayoutManager)?.let { savedFavoritesAnchor = it }
         }
-        if (pathsAdapter.itemCount > 0 && listPaths.visibility == View.VISIBLE) {
+        if (pathsAdapter.itemCount > 0 && listPaths.isVisible) {
             captureHorizontalAnchor(pathsLayoutManager)?.let { savedPathsAnchor = it }
         }
     }
@@ -1358,7 +1373,7 @@ internal class HomeContent(
         anchor: HorizontalScrollAnchor?,
         itemCount: Int
     ) {
-        if (anchor == null || itemCount <= 0) return
+        if (anchor == null || itemCount <= 0 || captureHorizontalAnchor(layoutManager) == anchor) return
         val safePos = anchor.position.coerceIn(0, itemCount - 1)
         val safeOffset = if (anchor.position < itemCount) anchor.offset else 0
         layoutManager.scrollToPositionWithOffset(safePos, safeOffset)
@@ -1373,7 +1388,17 @@ internal class HomeContent(
         private var boundGeneration = displayGeneration
         private var boundEpoch = currentEpoch
 
+        private val unfinishedCovers = mutableSetOf<Int>()
+
         fun submitEntries(newEntries: List<HomeBookEntry>) {
+            // Cancelled or failed covers need a full bind even when the book list is identical.
+            if (boundGeneration != displayGeneration && boundEpoch == currentEpoch &&
+                unfinishedCovers.isEmpty() && newEntries == entries
+            ) {
+                boundGeneration = displayGeneration
+                return
+            }
+            unfinishedCovers.clear()
             entries.clear()
             entries.addAll(newEntries)
             boundGeneration = displayGeneration
@@ -1389,6 +1414,7 @@ internal class HomeContent(
         override fun getItemCount(): Int = entries.size
 
         override fun onViewRecycled(holder: BookViewHolder) {
+            unfinishedCovers.remove(holder.bindingId)
             cancelCoverBind(holder.imgCover)
             holder.ebookCover.text = ""
             holder.progress.tag = null
@@ -1419,15 +1445,22 @@ internal class HomeContent(
             holder.itemView.setOnClickListener {
                 val idx = holder.bindingAdapterPosition
                 val current = entries.getOrNull(idx) ?: return@setOnClickListener
-                dispatchBookClick(current, clickAction, bindGen, bindEpoch)
+                dispatchBookClick(current, clickAction, boundGeneration, bindEpoch)
             }
             holder.itemView.setOnLongClickListener { anchor ->
                 val idx = holder.bindingAdapterPosition
                 val current = entries.getOrNull(idx) ?: return@setOnLongClickListener true
-                showBookContextMenu(anchor, section, current, bindGen, bindEpoch)
+                showBookContextMenu(anchor, section, current, boundGeneration, bindEpoch)
                 true
             }
 
+            if (entry.target is PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile &&
+                !ReaderFileDetector.isEbook(entry.file)
+            ) {
+                unfinishedCovers.add(holder.bindingId)
+            } else {
+                unfinishedCovers.remove(holder.bindingId)
+            }
             bindCoverImage(
                 imageView = holder.imgCover,
                 ebookCover = holder.ebookCover,
@@ -1435,7 +1468,8 @@ internal class HomeContent(
                 entry = entry,
                 generation = bindGen,
                 epoch = bindEpoch,
-                onDecodedPageCount = { resolvedTotal ->
+                onDecodedPageCount = { resolvedTotal, hasCover ->
+                    if (hasCover) unfinishedCovers.remove(holder.bindingId)
                     val idx = holder.bindingAdapterPosition
                     if (idx in entries.indices &&
                         entries[idx].versionKey == entry.versionKey &&

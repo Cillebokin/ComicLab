@@ -302,11 +302,14 @@ class HomeContentRobolectricTest {
             fun pathAt(index: Int) = paths.findViewHolderForAdapterPosition(index)!!.itemView
             assertEquals(paths.width, pathAt(1).right)
             assertEquals("SameName", pathAt(0).findViewById<TextView>(R.id.tvHomePathName).text.toString())
-            assertTrue(pathAt(0).findViewById<TextView>(R.id.tvHomePathMeta).text.toString().contains("parentOne"))
-            assertTrue(pathAt(1).findViewById<TextView>(R.id.tvHomePathMeta).text.toString().contains("parentTwo"))
+            assertEquals("parentOne", pathAt(0).findViewById<TextView>(R.id.tvHomePathMeta).text.toString())
+            assertEquals("parentTwo", pathAt(1).findViewById<TextView>(R.id.tvHomePathMeta).text.toString())
+            assertTrue(pathAt(0).contentDescription.contains(context.getString(R.string.home_source_local)))
+            assertTrue(pathAt(0).contentDescription.contains("parentOne"))
             pathAt(0).performClick()
             assertEquals(dupOne, callbacksMax.openedPaths.single().item.directory)
             paths.scrollBy(paths.width, 0)
+            assertEquals(context.getString(R.string.home_source_local), pathAt(2).findViewById<TextView>(R.id.tvHomePathMeta).text.toString())
             pathAt(2).performClick()
             assertEquals(pathDirs[2], callbacksMax.openedPaths.last().item.directory)
             paths.scrollBy(paths.width * 20, 0)
@@ -722,6 +725,63 @@ class HomeContentRobolectricTest {
             flushExecutorAndMain(executor)
             host.layoutRoot()
             assertAnchors()
+        }
+    }
+
+    @Test
+    fun tabReturnReusesOnlyRevalidatedShelvesAndStopDropsHiddenEntries() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val book = File(storageRoot, "shelf.txt").apply { writeText("one") }
+        FavoriteComicStore.record(context, book)
+        val folder = File(storageRoot, "shelfFolder").apply { check(mkdir()) }
+        FavoritePathStore.record(context, folder)
+        val callbacks = RecordingCallbacks()
+        withHomeHost(executor, callbacks) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            val list = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            val row = list.findViewHolderForAdapterPosition(0)!!.itemView
+            val paths = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
+            val path = paths.findViewHolderForAdapterPosition(0)!!.itemView
+            var changes = 0
+            val observer = object : RecyclerView.AdapterDataObserver() {
+                override fun onChanged() { changes++ }
+            }
+            list.adapter!!.registerAdapterDataObserver(observer)
+            paths.adapter!!.registerAdapterDataObserver(observer)
+            host.home.onHide()
+            host.home.onShow()
+            assertFalse(list.isShown)
+            row.performClick()
+            path.performClick()
+            assertTrue(callbacks.openedPaths.isEmpty())
+            assertTrue(callbacks.openedBooks.isEmpty())
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertEquals(0, changes)
+            row.performClick()
+            path.performClick()
+            assertEquals(folder, callbacks.openedPaths.single().item.directory)
+            assertEquals(book, callbacks.openedBooks.single().first.file)
+
+            host.home.onHide()
+            book.appendText("changed")
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertTrue(changes > 0)
+            host.home.onHide()
+            assertTrue(PrivacyStore.addPrivacyDirectory(context, folder))
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertEquals(0, paths.adapter!!.itemCount)
+            path.performClick()
+            assertEquals(1, callbacks.openedPaths.size)
+            host.home.onHide()
+            host.home.onStop()
+            assertEquals(0, list.adapter!!.itemCount)
         }
     }
 

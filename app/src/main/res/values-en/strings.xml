@@ -645,6 +645,7 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="home_section_favorite_books">My favorites</string>
     <string name="home_section_favorite_paths">Favorite folders</string>
     <string name="home_action_all">All</string>
+    <string name="home_action_continue">Continue</string>
     <string name="home_source_local">Local</string>
     <string name="home_action_browse_local">Browse local</string>
     <string name="home_action_browse_nas">Browse NAS</string>
@@ -669,5 +670,4 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="home_a11y_continue_reading_book">Continue reading: %1$s</string>
     <string name="home_a11y_book_summary">%1$s, %2$s</string>
     <string name="home_a11y_folder_summary">%1$s, %2$s</string>
-    <string name="home_a11y_local_folder">Local folder</string>
 </resources>

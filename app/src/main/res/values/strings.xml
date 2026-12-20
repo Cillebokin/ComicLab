@@ -643,6 +643,7 @@
     <string name="home_section_favorite_books">我的收藏</string>
     <string name="home_section_favorite_paths">收藏路径</string>
     <string name="home_action_all">全部</string>
+    <string name="home_action_continue">@string/continue_reading</string>
     <string name="home_source_local">本地</string>
     <string name="home_action_browse_local">浏览本地</string>
     <string name="home_action_browse_nas">浏览 NAS</string>
@@ -667,5 +668,4 @@
     <string name="home_a11y_continue_reading_book">继续阅读：%1$s</string>
     <string name="home_a11y_book_summary">%1$s，%2$s</string>
     <string name="home_a11y_folder_summary">%1$s，%2$s</string>
-    <string name="home_a11y_local_folder">本地目录</string>
 </resources>
