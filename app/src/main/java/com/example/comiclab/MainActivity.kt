@@ -1413,8 +1413,8 @@ class MainActivity : AppCompatActivity() {
             nasEmptyState.translationX = 0f
             nasEmptyState.alpha = 1f
             selectedPage = MainPage.LOCAL
+            clearBrowserRows()
             applySelectedPageChrome(MainPage.LOCAL)
-            listView.visibility = View.VISIBLE
             nasEmptyState.visibility = View.GONE
             updateSourceSwitchAppearance(MainPage.LOCAL, animate = false)
             if (waitingForSafePrivacyDraw && !privacyBrowserActive && !replacingPrivateBrowser && !safePrivacyDrawScheduled) {
@@ -3570,6 +3570,7 @@ class MainActivity : AppCompatActivity() {
             )
         } else null
         val requestDirectory = effectiveRequest?.directory ?: currentNasRelativePath
+        val requestGeneration = effectiveRequest?.actionGeneration ?: nasActionGeneration
         val password = resolveNasAccessPassword(profile)
         if (password == null) {
             if (profile.rememberPassword) {
@@ -3713,30 +3714,27 @@ class MainActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
 
+                    // 清理不依赖页面状态，只有仍属于当前目录的请求可以触发交互。
+                    val sameDirectory = canShowNasDialog() && isActivityResumed && isNasSourceSelected &&
+                        selectedNasProfile?.let { matchesNasProfileIdentity(it, profile) } == true &&
+                        currentNasRelativePath == requestDirectory && matchesBrowserOperationEpoch(privacyEpoch)
+                    val requestCurrent = sameDirectory && requestGeneration == nasActionGeneration
+                    effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
+
                     when (result) {
                         is NasDownloadResult.Completed -> {
                             if (result.openForReading) {
-                                val request = effectiveRequest
-                                val currentProfile = selectedNasProfile
-                                val requestValid = request != null &&
-                                    request.actionGeneration == nasActionGeneration &&
-                                    canShowNasDialog() &&
-                                    isNasSourceSelected &&
-                                    currentProfile != null &&
-                                    request.matchesProfile(currentProfile) &&
-                                    currentNasRelativePath == request.directory &&
-                                    matchesBrowserOperationEpoch(request.privacyEpoch) &&
+                                val requestValid = requestCurrent && effectiveRequest != null &&
                                     result.file.isFile &&
                                     expectedCacheCanonical != null &&
                                     runCatching {
                                         result.file.canonicalFile == expectedCacheCanonical
                                     }.getOrDefault(false) &&
                                     PrivacyAccessGuard.isOrdinaryBookPath(this, result.file)
-                                request?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
                                 if (!requestValid) {
                                     return@runOnUiThread
                                 }
-                                val validatedRequest = checkNotNull(request)
+                                val validatedRequest = checkNotNull(effectiveRequest)
                                 if (validatedRequest.origin == NasOpenOrigin.HOME) {
                                     validatedRequest.onHomeReady?.invoke(
                                         NasPreparedOpenResult(
@@ -3765,36 +3763,29 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         is NasDownloadResult.InsufficientSpace -> {
-                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
-                            showNasDownloadInsufficientSpace(
-                                result.requiredBytes,
-                                result.availableBytes
-                            )
+                            if (requestCurrent) showNasDownloadInsufficientSpace(result.requiredBytes, result.availableBytes)
                         }
 
                         NasDownloadResult.Cancelled -> {
-                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
-                            showMessage(R.string.nas_download_cancelled)
+                            // 点击取消会立即作废打开请求，仍保留当前目录的取消反馈。
+                            if (sameDirectory) showMessage(R.string.nas_download_cancelled)
                         }
 
                         NasDownloadResult.InvalidLocalPath -> {
-                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
-                            showMessage(R.string.nas_download_path_choose_ordinary)
+                            if (requestCurrent) showMessage(R.string.nas_download_path_choose_ordinary)
                         }
 
                         NasDownloadResult.RemoteVersionChanged -> {
-                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
-                            showNasRemoteVersionChangedDialog(profile, requestDirectory, privacyEpoch)
+                            if (requestCurrent) showNasRemoteVersionChangedDialog(profile, requestDirectory, privacyEpoch)
                         }
 
                         is NasDownloadResult.Failed -> {
-                            effectiveRequest?.let { invalidateNasActionIfCurrent(it.actionGeneration) }
                             val diagnostic = result.failure.diagnosticCode ?: result.exception.javaClass.simpleName
                             android.util.Log.e(
                                 "ComicLabNAS",
                                 "NAS archive download failed ($diagnostic)"
                             )
-                            showNasFailureDialog(result.failure)
+                            if (requestCurrent) showNasFailureDialog(result.failure)
                         }
                     }
                 }
@@ -5085,8 +5076,8 @@ class MainActivity : AppCompatActivity() {
         nasEmptyState.translationX = 0f
         nasEmptyState.alpha = 1f
         selectedPage = MainPage.LOCAL
+        clearBrowserRows()
         applySelectedPageChrome(MainPage.LOCAL)
-        listView.visibility = View.VISIBLE
         nasEmptyState.visibility = View.GONE
         updateSourceSwitchAppearance(MainPage.LOCAL, animate = false)
         browserInitialized = true

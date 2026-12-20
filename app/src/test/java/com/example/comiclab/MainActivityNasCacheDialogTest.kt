@@ -13,6 +13,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(org.robolectric.RobolectricTestRunner::class)
 @Config(
@@ -482,6 +483,36 @@ class MainActivityNasCacheDialogTest {
             awaitNasDownload(activity)
             assertFalse(stopExpiredCalled)
             org.junit.Assert.assertNull(shadowOf(app).nextStartedActivity)
+        }
+    }
+
+    @Test
+    fun expiredDownloadErrorsDoNotReplaceCurrentUiOrSkipCleanup() {
+        val (profile, _) = setupNasEnv()
+        val entry = com.example.comiclab.core.nas.NasDirectoryEntry("old.cbz", "old.cbz", false, 100L, 1000L)
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            ReflectionHelpers.setField(activity, "selectedPage", MainActivity.MainPage.NAS)
+            ReflectionHelpers.setField(activity, "selectedNasProfile", profile)
+            com.example.comiclab.core.nas.NasShareStore.setSessionPassword(profile, "fixture")
+            fun download(error: Exception, invalidate: Boolean) {
+                NasDialogTestHooks.onDownload = {
+                    if (invalidate) activity.runOnUiThread {
+                        ReflectionHelpers.callInstanceMethod<Unit>(activity, "invalidateNasInteractions")
+                    }
+                    throw error
+                }
+                invokeStartNasArchiveDownload(activity, entry, false, null)
+                awaitNasDownload(activity)
+                assertFalse(ReflectionHelpers.getField(activity, "nasDownloadInProgress"))
+                org.junit.Assert.assertNull(ReflectionHelpers.getField<Any?>(activity, "nasDownloadProgressDialog"))
+            }
+            download(java.io.IOException(), true)
+            assertFalse(ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true)
+            download(com.example.comiclab.core.nas.NasShareArchiveDownloader.RemoteVersionChangedException(), true)
+            assertFalse(ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true)
+            download(java.io.IOException(), false)
+            assertTrue(ShadowAlertDialog.getLatestAlertDialog()?.isShowing == true)
         }
     }
 

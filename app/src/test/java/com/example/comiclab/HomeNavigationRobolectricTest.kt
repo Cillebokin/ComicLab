@@ -783,6 +783,54 @@ class HomeNavigationRobolectricTest {
     }
 
     @Test
+    fun homeDirectoryJumpsHidePreviousRowsUntilNewDirectoryIsReady() {
+        val root = prepareRoot()
+        val folder = File(root, "favorite").apply { check(mkdir()) }
+        val book = File(root, "target.cbz").apply { writeBytes(createTinyCbzBytes()) }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val list = activity.findViewById<ListView>(R.id.listFiles)
+            fun awaitDirectory() {
+                activity.directoryLoadExecutorForTest.submit {}.get(10, TimeUnit.SECONDS)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(View.VISIBLE, list.visibility)
+                assertTrue(list.adapter.count > 0)
+            }
+            fun jump(path: File, action: () -> Unit) {
+                activity.findViewById<View>(R.id.btnSourceHome).performClick()
+                awaitHomeSnapshot(activity)
+                val gate = CountDownLatch(1)
+                activity.directoryLoadExecutorForTest.execute { gate.await(10, TimeUnit.SECONDS) }
+                try {
+                    action()
+                    assertEquals(path.absolutePath, activity.currentPathForTest)
+                    assertEquals(0, list.adapter.count)
+                    assertNotEquals(View.VISIBLE, list.visibility)
+                } finally {
+                    gate.countDown()
+                }
+                awaitDirectory()
+            }
+            activity.findViewById<View>(R.id.btnSourceLocal).performClick()
+            awaitDirectory()
+            jump(folder) {
+                val target = checkNotNull(com.example.comiclab.ui.browser.panels.captureOrdinaryDirectoryTarget(app, folder))
+                ReflectionHelpers.callInstanceMethod<Unit>(
+                    activity, "openFavoritePathFromHome", ReflectionHelpers.ClassParameter.from(target.javaClass, target)
+                )
+            }
+            jump(root) {
+                val target = checkNotNull(com.example.comiclab.ui.browser.panels.captureOrdinaryBookTarget(app, book))
+                ReflectionHelpers.callInstanceMethod<Unit>(
+                    activity, "locateHomeBook", ReflectionHelpers.ClassParameter.from(
+                        com.example.comiclab.ui.privacy.PrivacyAccessGuard.OrdinaryBookRemovalTarget::class.java, target
+                    )
+                )
+            }
+        }
+    }
+
+    @Test
     fun favoritePathJumpNavigatesDirectlyToOrdinaryLocalOrStaysOnHomeWhenInvalid() {
         val root = prepareRoot()
         val validFolder = File(root, "valid_folder").apply { check(mkdir()) }

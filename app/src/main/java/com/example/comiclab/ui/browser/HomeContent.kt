@@ -684,15 +684,7 @@ internal class HomeContent(
             val hasExactSaved = runCatching {
                 ReaderProgressStore.hasSavedReadingProgress(appContext, file)
             }.getOrNull() ?: return HomeBookProgress.Hidden
-            if (!hasExactSaved) {
-                val expectedTimestamp = runCatching {
-                    NasCachedArchiveStore.expectedProgressTimestamp(appContext, file)
-                }
-                if (expectedTimestamp.isFailure || expectedTimestamp.getOrNull() != null) {
-                    return HomeBookProgress.Hidden
-                }
-                return HomeBookProgress.Hidden
-            }
+            if (!hasExactSaved) return HomeBookProgress.Hidden
         }
 
         val total = runCatching { ReaderProgressStore.savedTotalPageCount(appContext, file) }.getOrNull()
