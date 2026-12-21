@@ -401,39 +401,15 @@
                 android:nestedScrollingEnabled="false"
                 android:visibility="gone" />
 
-            <LinearLayout
-                android:id="@+id/layoutHomeFavoritesEmpty"
+            <TextView
+                android:id="@+id/tvHomeFavoritesEmptyMessage"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <TextView
-                    android:id="@+id/tvHomeFavoritesEmptyMessage"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/home_favorites_empty_message"
-                    android:textColor="@color/comiclab_text_secondary"
-                    android:textSize="@dimen/text_caption" />
-
-                <Button
-                    android:id="@+id/btnHomeFavoritesBrowseLocal"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_preview_action_button"
-                    android:minHeight="48dp"
-                    android:paddingStart="14dp"
-                    android:paddingTop="6dp"
-                    android:paddingEnd="14dp"
-                    android:paddingBottom="6dp"
-                    android:stateListAnimator="@null"
-                    android:text="@string/home_action_browse_local"
-                    android:textAllCaps="false"
-                    android:textColor="@color/comiclab_text_on_accent"
-                    android:textSize="@dimen/text_caption" />
-            </LinearLayout>
+                android:text="@string/home_favorites_empty_message"
+                android:textColor="@color/comiclab_text_secondary"
+                android:textSize="@dimen/text_caption"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/layoutHomeFavoritesError"

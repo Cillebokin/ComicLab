@@ -413,8 +413,16 @@ class HomeContentRobolectricTest {
             // Hero keeps missingNas; Recent becomes empty; Favorites & Paths hide all external local records.
             assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
             assertEquals(View.GONE, recentRv.visibility)
-            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeFavoritesEmpty).visibility)
-            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.tvHomePathsEmpty).visibility)
+            for ((viewId, messageId) in listOf(
+                R.id.tvHomeRecentEmpty to R.string.home_recent_empty_message,
+                R.id.tvHomeFavoritesEmptyMessage to R.string.home_favorites_empty_message,
+                R.id.tvHomePathsEmpty to R.string.home_paths_empty_message
+            )) {
+                val message = host.rootView.findViewById<TextView>(viewId)
+                assertEquals(View.VISIBLE, message.visibility)
+                assertEquals(context.getString(messageId), message.text.toString())
+            }
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseLocal).visibility)
         }
     }
 

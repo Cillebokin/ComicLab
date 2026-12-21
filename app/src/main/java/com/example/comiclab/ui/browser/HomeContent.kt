@@ -196,8 +196,7 @@ internal class HomeContent(
 
     private val btnFavoritesAll: View = rootView.findViewById(R.id.btnHomeFavoritesAll)
     private val listFavorites: RecyclerView = rootView.findViewById(R.id.listHomeFavorites)
-    private val layoutFavoritesEmpty: View = rootView.findViewById(R.id.layoutHomeFavoritesEmpty)
-    private val btnFavoritesBrowseLocal: Button = rootView.findViewById(R.id.btnHomeFavoritesBrowseLocal)
+    private val tvFavoritesEmpty: View = rootView.findViewById(R.id.tvHomeFavoritesEmptyMessage)
     private val layoutFavoritesError: View = rootView.findViewById(R.id.layoutHomeFavoritesError)
     private val btnFavoritesRetry: Button = rootView.findViewById(R.id.btnHomeFavoritesRetry)
 
@@ -275,10 +274,6 @@ internal class HomeContent(
         btnHeroBrowseNas.setOnClickListener {
             if (!isOperational()) return@setOnClickListener
             callbacks.onBrowseNas()
-        }
-        btnFavoritesBrowseLocal.setOnClickListener {
-            if (!isOperational()) return@setOnClickListener
-            callbacks.onBrowseLocal()
         }
 
         val retryAction = View.OnClickListener {
@@ -454,7 +449,7 @@ internal class HomeContent(
         }
         tvRecentEmpty.visibility = View.GONE
         layoutRecentError.visibility = View.GONE
-        layoutFavoritesEmpty.visibility = View.GONE
+        tvFavoritesEmpty.visibility = View.GONE
         layoutFavoritesError.visibility = View.GONE
 
         tvPathsEmpty.visibility = View.GONE
@@ -834,7 +829,7 @@ internal class HomeContent(
             SectionData.Failure -> {
                 favoritesAdapter.submitEntries(emptyList())
                 listFavorites.visibility = View.GONE
-                layoutFavoritesEmpty.visibility = View.GONE
+                tvFavoritesEmpty.visibility = View.GONE
                 layoutFavoritesError.visibility = View.VISIBLE
                 setAllActionEnabled(btnFavoritesAll, false)
             }
@@ -845,9 +840,9 @@ internal class HomeContent(
                 layoutFavoritesError.visibility = View.GONE
                 if (entries.isEmpty()) {
                     listFavorites.visibility = View.GONE
-                    layoutFavoritesEmpty.visibility = View.VISIBLE
+                    tvFavoritesEmpty.visibility = View.VISIBLE
                 } else {
-                    layoutFavoritesEmpty.visibility = View.GONE
+                    tvFavoritesEmpty.visibility = View.GONE
                     listFavorites.visibility = View.VISIBLE
                 }
                 setAllActionEnabled(btnFavoritesAll, true)

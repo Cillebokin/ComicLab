@@ -650,9 +650,9 @@
     <string name="home_action_browse_nas">浏览 NAS</string>
     <string name="home_action_grant_storage">授予存储权限</string>
     <string name="home_hero_empty_title">翻开第一本书</string>
-    <string name="home_recent_empty_message">暂无更多最近阅读</string>
-    <string name="home_favorites_empty_message">还没有收藏的书籍，可在目录或预览中收藏</string>
-    <string name="home_paths_empty_message">还没有收藏的本地目录</string>
+    <string name="home_recent_empty_message">暂无最近阅读</string>
+    <string name="home_favorites_empty_message">暂无收藏文件</string>
+    <string name="home_paths_empty_message">暂无收藏路径</string>
     <string name="home_progress_pages">%1$d / %2$d</string>
     <string name="home_progress_percent">已读 %1$d%%</string>
     <string name="home_hero_meta_two">%1$s · %2$s</string>
