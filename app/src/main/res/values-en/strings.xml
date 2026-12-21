@@ -170,6 +170,7 @@
     <string name="help_load_configuration">Load configuration</string>
     <string name="help_windows_share_setup">Share settings</string>
     <string name="help_incognito_mode">Incognito mode</string>
+    <string name="enable_home">Enable home</string>
     <string name="dark_mode">Dark mode</string>
     <string name="reading_history">Reading history</string>
     <string name="reading_history_empty">No reading history</string>

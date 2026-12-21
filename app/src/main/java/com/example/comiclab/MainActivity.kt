@@ -30,6 +30,7 @@ import android.provider.Settings
 import android.text.InputType
 import android.text.format.Formatter
 import android.view.View
+import android.view.ViewStub
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -510,7 +511,6 @@ class MainActivity : AppCompatActivity() {
         linearLayoutPath = findViewById(R.id.linearLayoutPath)
         linearLayoutTool = findViewById(R.id.linearLayoutTool)
         fileListPanel = findViewById(R.id.fileListPanel)
-        homeContentRoot = findViewById(R.id.homeContentRoot)
         listView = findViewById(R.id.listFiles)
         privacyPullDownLayout = findViewById(R.id.privacyPullDownLayout)
         privacyPullDownLayout.canTriggerPullDown = { canUnlockPrivacyFromBrowser() && !privacyAuthVisible }
@@ -568,58 +568,6 @@ class MainActivity : AppCompatActivity() {
         sourceNasLabel = findViewById(R.id.tvSourceNasLabel)
         sourceHomeLabel = findViewById(R.id.tvSourceHomeLabel)
         sourceLocalLabel = findViewById(R.id.tvSourceLocalLabel)
-        homeContent = HomeContent(
-            context = this,
-            rootView = homeContentRoot,
-            snapshotExecutor = nasCacheExecutor,
-            callbacks = object : HomeContent.Callbacks {
-                override fun isActive(): Boolean =
-                    selectedPage == MainPage.HOME && isActivityResumed && !isFinishing && !isDestroyed
-
-                override fun isNasFeatureEnabled(): Boolean = NasShareStore.isNasEnabled(this@MainActivity)
-
-                override fun onOpenBook(
-                    entry: com.example.comiclab.ui.browser.HomeBookEntry,
-                    action: HomeBookAction
-                ) {
-                    if (action == HomeBookAction.LOCATE) {
-                        locateHomeBook(entry.target)
-                    } else {
-                        openHomeBook(entry.target, action)
-                    }
-                }
-
-                override fun onOpenFavoritePath(entry: com.example.comiclab.ui.browser.HomePathEntry) {
-                    openFavoritePathFromHome(entry.target)
-                }
-
-                override fun onOpenAllHistory(ordinaryItems: List<ReadingHistoryStore.Item>) {
-                    openAllHistoryFromHome(ordinaryItems)
-                }
-
-                override fun onOpenAllFavorites(ordinaryItems: List<FavoriteComicStore.Item>) {
-                    openAllFavoritesFromHome(ordinaryItems)
-                }
-
-                override fun onOpenAllPaths(ordinaryItems: List<FavoritePathStore.Item>) {
-                    openAllPathsFromHome(ordinaryItems)
-                }
-
-                override fun onBrowseLocal() {
-                    selectFileSource(MainPage.LOCAL)
-                }
-
-                override fun onBrowseNas() {
-                    if (NasShareStore.isNasEnabled(this@MainActivity)) {
-                        selectFileSource(MainPage.NAS)
-                    }
-                }
-
-                override fun onRequestStoragePermission() {
-                    openManageAllFilesAccessSettings()
-                }
-            }
-        )
         sourceSwitchLayoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (!isFinishing && !isDestroyed) {
                 sourceSwitchTrack.post {
@@ -856,6 +804,64 @@ class MainActivity : AppCompatActivity() {
         commitInitialPageOnCreate(savedInstanceState, restoredScrollState)
     }
 
+    private fun ensureHomeContent() {
+        if (::homeContent.isInitialized) return
+        homeContentRoot = findViewById<ViewStub>(R.id.homeContentStub).inflate()
+        homeContentRoot.visibility = View.GONE
+        homeContent = HomeContent(
+            context = this,
+            rootView = homeContentRoot,
+            snapshotExecutor = nasCacheExecutor,
+            callbacks = object : HomeContent.Callbacks {
+                override fun isActive(): Boolean =
+                    selectedPage == MainPage.HOME && isActivityResumed && !isFinishing && !isDestroyed
+
+                override fun isNasFeatureEnabled(): Boolean = NasShareStore.isNasEnabled(this@MainActivity)
+
+                override fun onOpenBook(
+                    entry: com.example.comiclab.ui.browser.HomeBookEntry,
+                    action: HomeBookAction
+                ) {
+                    if (action == HomeBookAction.LOCATE) {
+                        locateHomeBook(entry.target)
+                    } else {
+                        openHomeBook(entry.target, action)
+                    }
+                }
+
+                override fun onOpenFavoritePath(entry: com.example.comiclab.ui.browser.HomePathEntry) {
+                    openFavoritePathFromHome(entry.target)
+                }
+
+                override fun onOpenAllHistory(ordinaryItems: List<ReadingHistoryStore.Item>) {
+                    openAllHistoryFromHome(ordinaryItems)
+                }
+
+                override fun onOpenAllFavorites(ordinaryItems: List<FavoriteComicStore.Item>) {
+                    openAllFavoritesFromHome(ordinaryItems)
+                }
+
+                override fun onOpenAllPaths(ordinaryItems: List<FavoritePathStore.Item>) {
+                    openAllPathsFromHome(ordinaryItems)
+                }
+
+                override fun onBrowseLocal() {
+                    selectFileSource(MainPage.LOCAL)
+                }
+
+                override fun onBrowseNas() {
+                    if (NasShareStore.isNasEnabled(this@MainActivity)) {
+                        selectFileSource(MainPage.NAS)
+                    }
+                }
+
+                override fun onRequestStoragePermission() {
+                    openManageAllFilesAccessSettings()
+                }
+            }
+        )
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(Intent(intent).also(::clearCenterTargetExtras))
@@ -923,10 +929,10 @@ class MainActivity : AppCompatActivity() {
         }
         showInterruptedExportNotice()
         updateIncognitoModeButton()
-        val pageBeforeNasRefresh = selectedPage
-        val generationBeforeNasRefresh = directoryLoadGeneration.get()
-        refreshNasFeatureAvailability()
-        if (directoryLoadGeneration.get() != generationBeforeNasRefresh && isLocalPageSelected) {
+        val pageBeforeSourceRefresh = selectedPage
+        val generationBeforeSourceRefresh = directoryLoadGeneration.get()
+        refreshSourceAvailability()
+        if (directoryLoadGeneration.get() != generationBeforeSourceRefresh && isLocalPageSelected) {
             skipNextResumeDirectoryReload = true
         }
         clearFileListTouchState()
@@ -938,7 +944,7 @@ class MainActivity : AppCompatActivity() {
         when (selectedPage) {
             MainPage.HOME -> {
                 skipNextResumeDirectoryReload = false
-                if (pageBeforeNasRefresh == MainPage.HOME) {
+                if (pageBeforeSourceRefresh == MainPage.HOME) {
                     val hasPermission = Environment.isExternalStorageManager()
                     if (lastHomeKnownStoragePermission != null &&
                         lastHomeKnownStoragePermission != hasPermission
@@ -1214,6 +1220,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         val hasPermission = Environment.isExternalStorageManager()
         val nasEnabled = NasShareStore.isNasEnabled(this)
+        val homeEnabled = AppSettings.isHomeEnabled(this)
         if (hasPermission) {
             restorePendingFileTransfer(savedInstanceState)
         }
@@ -1272,6 +1279,7 @@ class MainActivity : AppCompatActivity() {
             MainPage.entries.firstOrNull { it.name == name }
         }
         val validRestoredPage = when {
+            savedPage == MainPage.HOME && !homeEnabled -> null
             savedPage == MainPage.NAS && !nasEnabled -> null
             else -> savedPage
         }
@@ -1281,13 +1289,13 @@ class MainActivity : AppCompatActivity() {
                 PrivacySessionManager.isInPrivacySpace ||
                 pendingNormalReturnPath != null -> MainPage.LOCAL
             validRestoredPage != null -> validRestoredPage
-            else -> MainPage.HOME
+            homeEnabled -> MainPage.HOME
+            else -> MainPage.LOCAL
         }
 
         selectedPage = initialPage
+        updateSourceVisibility(homeEnabled, nasEnabled)
         applySelectedPageChrome(initialPage)
-        sourceNasButton.visibility = if (nasEnabled) View.VISIBLE else View.GONE
-        sourceSwitchDock.visibility = View.VISIBLE
         updateSourceSwitchAppearance(initialPage, animate = false)
         updateFileTransferToolbar()
         syncScrimAccessibility()
@@ -2547,6 +2555,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectFileSource(targetPage: MainPage) {
         if (targetPage == selectedPage || pendingFileTransfer != null) return
+        if (targetPage == MainPage.HOME && !sourceHomeButton.isVisible) return
 
         val previousPage = selectedPage
         var replacingLocal = false
@@ -2727,16 +2736,20 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
-    private fun refreshNasFeatureAvailability() {
-        val enabled = NasShareStore.isNasEnabled(this)
-        sourceSwitchDock.visibility = View.VISIBLE
-        sourceNasButton.visibility = if (enabled) View.VISIBLE else View.GONE
+    private fun updateSourceVisibility(homeEnabled: Boolean, nasEnabled: Boolean) {
+        if (homeEnabled) ensureHomeContent()
+        sourceHomeButton.isVisible = homeEnabled
+        sourceNasButton.isVisible = nasEnabled
+        sourceSwitchDock.isVisible = homeEnabled || nasEnabled
+    }
 
-        if (!enabled) {
-            invalidateNasInteractions()
-            if (isNasSourceSelected) {
-                selectFileSource(MainPage.HOME)
-            }
+    private fun refreshSourceAvailability() {
+        val homeEnabled = AppSettings.isHomeEnabled(this)
+        val nasEnabled = NasShareStore.isNasEnabled(this)
+        updateSourceVisibility(homeEnabled, nasEnabled)
+        if (!nasEnabled) invalidateNasInteractions()
+        if ((!homeEnabled && selectedPage == MainPage.HOME) || (!nasEnabled && isNasSourceSelected)) {
+            selectFileSource(if (homeEnabled) MainPage.HOME else MainPage.LOCAL)
         }
         updateSourceSwitchAppearance(selectedPage, animate = false)
     }
@@ -2747,7 +2760,7 @@ class MainActivity : AppCompatActivity() {
         linearLayoutPath.visibility = browserVisibility
         linearLayoutTool.visibility = browserVisibility
         fileListPanel.visibility = browserVisibility
-        homeContentRoot.visibility = if (showBrowser) View.GONE else View.VISIBLE
+        if (::homeContentRoot.isInitialized) homeContentRoot.isVisible = !showBrowser
     }
 
     private fun syncScrimAccessibility() {
@@ -2761,14 +2774,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sourceSwitchButtonFor(targetPage: MainPage): View = when (targetPage) {
-        MainPage.NAS -> if (sourceNasButton.isVisible) sourceNasButton else sourceHomeButton
+        MainPage.NAS -> sourceNasButton
         MainPage.HOME -> sourceHomeButton
         MainPage.LOCAL -> sourceLocalButton
     }
 
     private fun syncSourceSwitchTrackWidth() {
         if (!::sourceSwitchTrack.isInitialized || !::sourceSwitchDock.isInitialized) return
-        val visibleCount = if (sourceNasButton.isVisible) 3 else 2
+        if (!sourceSwitchDock.isVisible) return
+        val visibleCount = if (sourceHomeButton.isVisible && sourceNasButton.isVisible) 3 else 2
         val segmentWidthPx = resources.getDimensionPixelSize(R.dimen.file_source_switch_segment_width)
         val paddingPx = (sourceSwitchTrack.paddingStart + sourceSwitchTrack.paddingEnd)
             .takeIf { it > 0 }
@@ -2816,9 +2830,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSourceSwitchAppearance(targetPage: MainPage, animate: Boolean = true) {
-        val nasVisible = sourceNasButton.isVisible
-        val isNas = targetPage == MainPage.NAS && nasVisible
-        val isHome = targetPage == MainPage.HOME || (targetPage == MainPage.NAS && !nasVisible)
+        val isNas = targetPage == MainPage.NAS
+        val isHome = targetPage == MainPage.HOME
         val isLocal = targetPage == MainPage.LOCAL
         val activeColor = getColor(R.color.home_blue)
         val inactiveColor = getColor(R.color.comiclab_text_secondary)
@@ -5322,6 +5335,7 @@ class MainActivity : AppCompatActivity() {
         if (isFinishing || isDestroyed || !isActivityResumed || expectedEpoch != PrivacySessionManager.sessionEpoch) {
             return
         }
+        if (!sourceHomeButton.isVisible) return
         if (selectedPage != MainPage.HOME) {
             selectFileSource(MainPage.HOME)
         }

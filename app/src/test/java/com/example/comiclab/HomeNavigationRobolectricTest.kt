@@ -85,6 +85,7 @@ class HomeNavigationRobolectricTest {
 
     @After
     fun tearDown() {
+        AppSettings.setHomeEnabled(app, true)
         ShadowManageExternalStorage.allowed = true
         PrivacySessionManager.lock()
         PrivacySessionManager.consumePendingNormalRestorePath()
@@ -237,6 +238,59 @@ class HomeNavigationRobolectricTest {
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.tvBrowserTitle).visibility)
             assertEquals(0, count.get())
             controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun disabledHomeSkipsInitializationAndFallsBackToLocalOnRestoreAndNasDisable() {
+        prepareRoot()
+        AppSettings.setHomeEnabled(app, false)
+        NasShareStore.setNasEnabled(app, false)
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
+            assertNull(activity.findViewById<View>(R.id.homeContentRoot))
+        }
+        val saved = android.os.Bundle().apply { putString("selected_page", "HOME") }
+        Robolectric.buildActivity(MainActivity::class.java).setup(saved).use { controller ->
+            val activity = controller.get()
+            val dock = activity.findViewById<View>(R.id.sourceSwitchDock)
+            val home = activity.findViewById<View>(R.id.btnSourceHome)
+            val local = activity.findViewById<View>(R.id.btnSourceLocal)
+            val nas = activity.findViewById<View>(R.id.btnSourceNas)
+            assertTrue(local.isSelected)
+            assertEquals(View.GONE, dock.visibility)
+            assertEquals(View.GONE, home.visibility)
+            home.performClick()
+            assertTrue(local.isSelected)
+            assertNull(ReflectionHelpers.getField<Any?>(activity, "homeContent"))
+
+            NasShareStore.setNasEnabled(app, true)
+            controller.pause().resume()
+            assertEquals(View.VISIBLE, dock.visibility)
+            assertEquals(View.VISIBLE, nas.visibility)
+            assertEquals(View.GONE, home.visibility)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(194, activity.findViewById<View>(R.id.sourceSwitchTrack).width)
+            nas.performClick()
+            assertTrue(nas.isSelected)
+            NasShareStore.setNasEnabled(app, false)
+            controller.pause().resume()
+            assertTrue(local.isSelected)
+            assertEquals(View.GONE, dock.visibility)
+
+            AppSettings.setHomeEnabled(app, true)
+            controller.pause().resume()
+            assertEquals(View.VISIBLE, home.visibility)
+            assertTrue(local.isSelected)
+            home.performClick()
+            awaitHomeSnapshot(activity)
+            assertTrue(home.isSelected)
+            AppSettings.setHomeEnabled(app, false)
+            controller.pause().resume()
+            assertTrue(local.isSelected)
+            assertEquals(View.GONE, dock.visibility)
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.homeContentRoot).visibility)
         }
     }
 

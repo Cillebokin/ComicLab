@@ -55,6 +55,30 @@
                     android:textSize="@dimen/text_body" />
             </LinearLayout>
             <LinearLayout
+                android:id="@+id/cardHomeEnabled"
+                android:layout_width="match_parent"
+                android:layout_height="64dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/enable_home"
+                    android:textColor="@color/comiclab_text_primary"
+                    android:textSize="@dimen/text_section"
+                    android:textStyle="bold" />
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/switchHomeEnabled"
+                    style="@style/Widget.ComicLab.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="@string/enable_home"
+                    android:importantForAccessibility="yes" />
+            </LinearLayout>
+            <LinearLayout
                 android:id="@+id/cardDarkMode"
                 android:layout_width="match_parent"
                 android:layout_height="64dp"

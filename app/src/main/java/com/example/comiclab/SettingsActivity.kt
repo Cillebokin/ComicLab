@@ -103,6 +103,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var btnCheckUpdates: Button
     private lateinit var tvAppLink: TextView
     private lateinit var tvLanguageValue: TextView
+    private lateinit var switchHomeEnabled: SwitchCompat
     private lateinit var switchDarkMode: SwitchCompat
     private lateinit var radioReadingDirection: RadioGroup
     private lateinit var switchDoublePageCoverSingle: SwitchCompat
@@ -250,6 +251,7 @@ class SettingsActivity : AppCompatActivity() {
         btnCheckUpdates = findViewById(R.id.btnCheckUpdates)
         tvAppLink = findViewById(R.id.tvAppLink)
         tvLanguageValue = findViewById(R.id.tvLanguageValue)
+        switchHomeEnabled = settingsSectionFlipper.findViewById(R.id.switchHomeEnabled)
         switchDarkMode = findViewById(R.id.switchDarkMode)
         radioReadingDirection = findViewById(R.id.radioReadingDirection)
         switchDoublePageCoverSingle = findViewById(R.id.switchDoublePageCoverSingle)
@@ -274,6 +276,10 @@ class SettingsActivity : AppCompatActivity() {
         bindTranslationSettings()
         bindNasShareSettings()
         bindPrivacySettings()
+        switchHomeEnabled.isChecked = AppSettings.isHomeEnabled(this)
+        switchHomeEnabled.setOnCheckedChangeListener { _, enabled ->
+            AppSettings.setHomeEnabled(this, enabled)
+        }
         bindDarkModeSetting()
         bindReadingDirection()
         bindEnhancementScale()
@@ -1586,6 +1592,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshSettingsControlsAfterImport() {
+        switchHomeEnabled.isChecked = AppSettings.isHomeEnabled(this)
         switchDarkMode.isChecked = AppSettings.isDarkModeEnabled(this)
         bindReadingDirection()
         bindEnhancementScale()

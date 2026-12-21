@@ -290,9 +290,9 @@
         </LinearLayout>
     </LinearLayout>
 
-    <include
-        android:id="@+id/homeContentRoot"
-        layout="@layout/view_home_content"
+    <ViewStub
+        android:id="@+id/homeContentStub"
+        android:layout="@layout/view_home_content"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:elevation="@dimen/card_elevation"

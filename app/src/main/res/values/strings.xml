@@ -169,6 +169,7 @@
     <string name="help_load_configuration">加载配置</string>
     <string name="help_windows_share_setup">共享设置</string>
     <string name="help_incognito_mode">无痕模式</string>
+    <string name="enable_home">启用首页</string>
     <string name="dark_mode">深色模式</string>
     <string name="reading_history">阅读历史</string>
     <string name="reading_history_empty">暂无阅读历史</string>

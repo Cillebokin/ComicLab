@@ -20,6 +20,26 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class AppSettingsRobolectricTest {
 
+    @Test fun homeSwitchDefaultsOnAndSurvivesRecreationAndConfigurationImport() {
+        assertTrue(AppSettings.isHomeEnabled(context))
+        org.robolectric.Robolectric.buildActivity(SettingsActivity::class.java).setup().use { controller ->
+            fun toggle() = controller.get().findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.switchHomeEnabled)
+            assertTrue(toggle().isChecked)
+            toggle().performClick()
+            assertFalse(AppSettings.isHomeEnabled(context))
+            controller.recreate()
+            assertFalse(toggle().isChecked)
+        }
+        AppSettings.applySnapshot(context, ComicLabAppSettings())
+        assertFalse(AppSettings.isHomeEnabled(context))
+        val json = com.example.comiclab.core.settings.ComicLabConfigurationJson
+        val exported = json.encode(com.example.comiclab.core.settings.ComicLabConfiguration(
+            appSettings = AppSettings.snapshot(context)))
+        AppSettings.setHomeEnabled(context, true)
+        AppSettings.applySnapshot(context, json.decode(exported).configuration.appSettings)
+        assertFalse(AppSettings.isHomeEnabled(context))
+    }
+
     @Test fun nextComicSettingDefaultsToEnabledAndSurvivesExportAndImport() {
         assertTrue(AppSettings.isNextMangaEnabled(context))
         AppSettings.setNextMangaEnabled(context, false)

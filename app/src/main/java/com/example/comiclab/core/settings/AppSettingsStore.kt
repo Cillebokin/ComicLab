@@ -4,6 +4,7 @@ import com.example.comiclab.core.store.BookcaseFolderPaths
 import com.example.comiclab.core.store.PrefsGateway
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -33,6 +34,7 @@ internal object AppSettingsStore {
     private const val KEY_CUSTOM_READER_BRIGHTNESS = "custom_reader_brightness"
     private const val KEY_CUSTOM_READER_BRIGHTNESS_ZERO_MIN_MIGRATED =
         "custom_reader_brightness_zero_min_migrated"
+    private const val KEY_HOME_ENABLED = "home_enabled"
     private const val KEY_DARK_MODE_ENABLED = "dark_mode_enabled"
     internal const val KEY_SHOW_FILE_READING_PROGRESS = "show_file_reading_progress"
     private const val KEY_INCOGNITO_MODE_ENABLED = "incognito_mode_enabled"
@@ -74,6 +76,13 @@ internal object AppSettingsStore {
             .edit()
             .putBoolean(KEY_INCOGNITO_MODE_ENABLED, enabled)
             .apply()
+    }
+
+    fun isHomeEnabled(context: Context): Boolean =
+        PrefsGateway.open(context, PREFS_NAME).getBoolean(KEY_HOME_ENABLED, true)
+
+    fun setHomeEnabled(context: Context, enabled: Boolean) {
+        PrefsGateway.open(context, PREFS_NAME).edit { putBoolean(KEY_HOME_ENABLED, enabled) }
     }
 
     fun isDarkModeEnabled(context: Context): Boolean {
