@@ -117,7 +117,8 @@ class NasLocalDownloadPrivacyTest {
             ReflectionHelpers.setField(activity, "selectedNasProfile", profile.copy(username = ""))
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "startNasArchiveDownload",
                 ReflectionHelpers.ClassParameter.from(NasDirectoryEntry::class.java, archive),
-                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true))
+                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true),
+                ReflectionHelpers.ClassParameter.from(MainActivity.NasArchiveOpenRequest::class.java, null))
 
             assertFalse(File(root, relativePath).exists())
             assertFalse(ReflectionHelpers.getField(activity, "nasDownloadInProgress"))
@@ -162,7 +163,14 @@ class NasLocalDownloadPrivacyTest {
                 assertTrue(settings.isFinishing)
             }
             controller.start().resume()
-            assertEquals(View.GONE, activity.findViewById<View>(R.id.sourceSwitchDock).visibility)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.sourceSwitchDock).visibility)
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.btnSourceNas).visibility)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isSelected)
+            assertFalse(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
+            activity.window.decorView.viewTreeObserver.dispatchOnPreDraw()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(isSecure(activity))
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
         }
 
     private fun checkLocalScrollAfterNasSwitch(returnToLocal: (ActivityController<MainActivity>) -> Unit) {
@@ -187,9 +195,11 @@ class NasLocalDownloadPrivacyTest {
             val epoch = PrivacySessionManager.sessionEpoch
 
             val nasButton = activity.findViewById<View>(R.id.btnSourceNas)
+            val localButton = activity.findViewById<View>(R.id.btnSourceLocal)
             assertTrue(nasButton.isEnabled)
             val lockObserver = PrivacySessionManager.Listener {
-                assertFalse(ReflectionHelpers.getField(activity, "isNasSourceSelected"))
+                assertFalse(nasButton.isSelected)
+                assertTrue(localButton.isSelected)
             }
             PrivacySessionManager.addListener(lockObserver)
             try {
@@ -211,7 +221,8 @@ class NasLocalDownloadPrivacyTest {
             returnToLocal(controller)
             awaitDirectory(activity)
             layout(list)
-            assertFalse(ReflectionHelpers.getField(activity, "isNasSourceSelected"))
+            assertFalse(nasButton.isSelected)
+            assertTrue(localButton.isSelected)
             assertEquals(ordinary.path, activity.currentPathForTest)
             assertEquals(anchor, (list.getItemAtPosition(list.firstVisiblePosition) as FileItem).file)
             assertEquals(offset, list.getChildAt(0).top)
@@ -274,7 +285,8 @@ class NasLocalDownloadPrivacyTest {
             awaitDirectory(activity)
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "reopenNasArchive",
                 ReflectionHelpers.ClassParameter.from(File::class.java, file),
-                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true))
+                ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType!!, true),
+                ReflectionHelpers.ClassParameter.from(MainActivity.NasReopenOptions::class.java, null))
 
             assertFalse(PrivacySessionManager.isUnlocked)
             assertNasSelected(activity)
@@ -296,13 +308,17 @@ class NasLocalDownloadPrivacyTest {
             .putString("current_path", directory.path)
             .putBoolean("storage_permission_prompted", true).commit())
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
-            awaitDirectory(controller.get())
+            val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitDirectory(activity)
             block(controller)
         }
     }
 
     private fun assertNasSelected(activity: MainActivity) {
-        assertTrue(ReflectionHelpers.getField(activity, "isNasSourceSelected"))
+        assertTrue(activity.findViewById<View>(R.id.btnSourceNas).isSelected)
+        assertFalse(activity.findViewById<View>(R.id.btnSourceLocal).isSelected)
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.nasEmptyState).visibility)
     }
 
     private fun isSecure(activity: MainActivity): Boolean =

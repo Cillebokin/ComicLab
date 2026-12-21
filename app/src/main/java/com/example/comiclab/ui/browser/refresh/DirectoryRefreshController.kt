@@ -36,7 +36,8 @@ internal class DirectoryRefreshController(
     private val currentPathProvider: () -> String,
     private val applyResolvedPath: (String) -> Unit,
     private val notifyListChanged: () -> Unit,
-    private val onDirectoryDisplayed: (String?) -> Unit
+    private val onDirectoryDisplayed: (String?) -> Unit,
+    private val isLocalPageActive: () -> Boolean = { true }
 ) {
     private val listView: ListView
         get() = checkNotNull(listViewOrNull())
@@ -59,6 +60,7 @@ internal class DirectoryRefreshController(
         get() = requestedScrollTopRecord
 
     internal fun refreshCurrentDirectory(scrollStateToRestore: FileListScrollState?) {
+        if (!isLocalPageActive()) return
         val requestedPath = currentPathProvider()
         val target = pendingCenter?.takeIf {
             it.directoryPath == requestedPath && it.generation == directoryLoadGeneration.get()
@@ -71,6 +73,10 @@ internal class DirectoryRefreshController(
         scrollStateToRestore: FileListScrollState? = null,
         highlightTarget: Boolean = false
     ) {
+        if (!isLocalPageActive()) {
+            clearPendingCenter()
+            return
+        }
         val generation = directoryLoadGeneration.incrementAndGet()
         val hasPermission = Environment.isExternalStorageManager()
         val requestedPath = currentPathProvider()
@@ -90,9 +96,17 @@ internal class DirectoryRefreshController(
             hasPermission = hasPermission,
             sortOrder = sortOrderProvider,
             scrollState = scrollStateToRestore,
-            isActive = { !activity.isFinishing && !activity.isDestroyed },
+            isActive = { isLocalPageActive() && !activity.isFinishing && !activity.isDestroyed },
             postResult = { activity.runOnUiThread(it) }
         ) { result ->
+            if (generation != directoryLoadGeneration.get() ||
+                !isLocalPageActive() ||
+                activity.isFinishing ||
+                activity.isDestroyed
+            ) {
+                clearPendingCenter()
+                return@load
+            }
             when (result) {
                 DirectoryBrowserController.Result.PermissionRequired -> {
                     pathInputProvider().setText(R.string.storage_permission_required)
@@ -146,12 +160,14 @@ internal class DirectoryRefreshController(
     }
 
     internal fun requestDirectoryChildCount(directory: File) {
+        if (!isLocalPageActive()) return
         directoryBrowserController.requestChildCount(
             directory = directory,
-            isActive = { !activity.isFinishing && !activity.isDestroyed },
+            isActive = { isLocalPageActive() && !activity.isFinishing && !activity.isDestroyed },
             currentPath = { currentPathProvider() },
             postResult = { activity.runOnUiThread(it) }
         ) { countedDirectory, childCount ->
+            if (!isLocalPageActive() || activity.isFinishing || activity.isDestroyed) return@requestChildCount
             fileListAdapterProvider().updateDirectoryChildCount(countedDirectory, childCount, listView)
         }
     }
@@ -220,7 +236,11 @@ internal class DirectoryRefreshController(
         val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 removePendingFirstPreDrawListener()
-                if (generation == directoryLoadGeneration.get() && !activity.isFinishing && !activity.isDestroyed) {
+                if (isLocalPageActive() &&
+                    generation == directoryLoadGeneration.get() &&
+                    !activity.isFinishing &&
+                    !activity.isDestroyed
+                ) {
                     ComicLabPerformance.record(
                         event = "directory_first_pre_draw",
                         startedAtNanos = startedAtNanos,
@@ -246,7 +266,10 @@ internal class DirectoryRefreshController(
 
         listView.post {
             if (pendingCenter !== request) return@post
-            if (request.generation != directoryLoadGeneration.get() || activity.isFinishing || activity.isDestroyed ||
+            if (!isLocalPageActive() ||
+                request.generation != directoryLoadGeneration.get() ||
+                activity.isFinishing ||
+                activity.isDestroyed ||
                 !centerListPosition(targetIndex)
             ) {
                 clearPendingCenter()
@@ -261,7 +284,13 @@ internal class DirectoryRefreshController(
 
     private fun scrollFileListToTop(generation: Int) {
         listView.post {
-            if (generation == directoryLoadGeneration.get()) listView.setSelectionFromTop(0, 0)
+            if (isLocalPageActive() &&
+                generation == directoryLoadGeneration.get() &&
+                !activity.isFinishing &&
+                !activity.isDestroyed
+            ) {
+                listView.setSelectionFromTop(0, 0)
+            }
         }
     }
 
@@ -276,7 +305,12 @@ internal class DirectoryRefreshController(
         }
 
         listView.post {
-            if (generation != directoryLoadGeneration.get() || fileItems.isEmpty()) {
+            if (!isLocalPageActive() ||
+                generation != directoryLoadGeneration.get() ||
+                activity.isFinishing ||
+                activity.isDestroyed ||
+                fileItems.isEmpty()
+            ) {
                 return@post
             }
 

@@ -70,6 +70,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             for (directory in listOf(root, hidden)) {
                 if (directory == hidden) assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
                 val comic = File(directory, "deleted.cbz").apply { writeText("comic") }
@@ -118,6 +119,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             for (file in listOf(comic, ebook)) {
                 ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteFileFromBrowser", from(File::class.java, file))
                 activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
@@ -166,6 +168,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
             val before = activity.directoryLoadGenerationForTest
@@ -230,6 +233,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, target))
             activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
@@ -263,6 +267,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             val executor = activity.directoryLoadExecutorForTest
             val worker = executor.submit(Callable { Thread.currentThread() }).get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
@@ -321,6 +326,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, target))
             activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
@@ -364,6 +370,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, ordered))
             activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
@@ -392,6 +399,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, target))
             activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
@@ -426,6 +434,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
             ReflectionHelpers.callInstanceMethod<Unit>(activity, "deleteDirectoryFromBrowser", from(File::class.java, recreated))
             activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
@@ -451,6 +460,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             for (mode in FileTransferMode.entries) {
                 activity.beginFileTransferForTest(parent, mode)
                 assertNull(activity.fileTransferControllerForTest.pendingTransfer)
@@ -478,6 +488,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
             for (directory in listOf(top, subtree)) {
                 activity.beginFileTransferForTest(directory, FileTransferMode.COPY)
@@ -542,6 +553,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             activity.beginFileTransferForTest(source, FileTransferMode.CUT)
             val transfer = checkNotNull(activity.fileTransferControllerForTest.pendingTransfer)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
@@ -596,6 +608,7 @@ class MainActivityFileTransferToolbarTest {
         val release = CountDownLatch(1)
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             activity.fileTransferExecutorForTest.execute { check(release.await(5, TimeUnit.SECONDS)) }
             startFilePaste(activity, source, FileTransferMode.CUT, destination)
             val transfer = checkNotNull(activity.fileTransferControllerForTest.pendingTransfer)
@@ -635,6 +648,7 @@ class MainActivityFileTransferToolbarTest {
         val release = CountDownLatch(1)
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             fun awaitDirectory() {
                 activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
                 shadowOf(Looper.getMainLooper()).idle()
@@ -700,6 +714,7 @@ class MainActivityFileTransferToolbarTest {
         val release = CountDownLatch(1)
         val mainLooper = shadowOf(Looper.getMainLooper())
         try {
+            selectLocalSource(oldActivity)
             oldActivity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
             mainLooper.idle()
             assertTrue(oldActivity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
@@ -806,6 +821,7 @@ class MainActivityFileTransferToolbarTest {
                 mainLooper.idle()
             }
             try {
+                selectLocalSource(previous)
                 awaitDirectory(previous)
                 pasteExecutor.execute { check(releasePaste.await(10, TimeUnit.SECONDS)) }
                 previous.beginFileTransferForTest(source, FileTransferMode.COPY)
@@ -908,6 +924,7 @@ class MainActivityFileTransferToolbarTest {
                 mainLooper.idle()
             }
             try {
+                selectLocalSource(oldActivity)
                 awaitDirectory(oldActivity)
                 oldExecutor.execute { check(release.await(10, TimeUnit.SECONDS)) }
                 oldActivity.beginFileTransferForTest(source, mode)
@@ -961,6 +978,7 @@ class MainActivityFileTransferToolbarTest {
 
         Robolectric.buildActivity(MainActivity::class.java).setup().use { rejected ->
             val activity = rejected.get()
+            selectLocalSource(activity)
             activity.fileTransferExecutorForTest.shutdown()
             activity.beginFileTransferForTest(source, FileTransferMode.COPY)
             val paste = checkNotNull(activity.fileTransferControllerForTest.pendingTransfer)
@@ -971,6 +989,7 @@ class MainActivityFileTransferToolbarTest {
 
             Robolectric.buildActivity(MainActivity::class.java).setup().use { reopened ->
                 val other = reopened.get()
+                selectLocalSource(other)
                 other.beginFileTransferForTest(source, FileTransferMode.COPY)
                 invokeStartFileTransfer(other, checkNotNull(other.fileTransferControllerForTest.pendingTransfer), destination)
                 awaitFileTransfer(other)
@@ -1050,6 +1069,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             assertTrue(activity.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
             activity.currentPathForTest = destination.path
             activity.loadCurrentDirectoryForTest()
@@ -1080,6 +1100,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
+            selectLocalSource(activity)
             val newFolderButton = activity.findViewById<ImageButton>(R.id.btnCreateTransferDirectory)
             val pasteButton = activity.findViewById<View>(R.id.btnPasteFile)
             assertTrue(newFolderButton.drawable is BitmapDrawable)
@@ -1128,6 +1149,7 @@ class MainActivityFileTransferToolbarTest {
         val originalActivity = originalController.get()
         var restoredController: org.robolectric.android.controller.ActivityController<MainActivity>? = null
         try {
+            selectLocalSource(originalActivity)
             originalActivity.beginFileTransferForTest(sourceFile, FileTransferMode.CUT)
 
             val state = Bundle()
@@ -1169,6 +1191,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
+            selectLocalSource(activity)
             startFilePaste(activity, sourceFile, FileTransferMode.COPY, destination)
             val progressDialog = checkNotNull(ShadowAlertDialog.getLatestAlertDialog())
             assertTrue(progressDialog.isShowing)
@@ -1200,6 +1223,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
+            selectLocalSource(activity)
             startFilePaste(activity, source, FileTransferMode.CUT, destination)
             awaitFileTransfer(activity)
 
@@ -1238,6 +1262,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             startFilePaste(activity, source, FileTransferMode.CUT, destination)
             awaitFileTransfer(activity)
 
@@ -1273,6 +1298,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
+            selectLocalSource(activity)
             activity.beginFileTransferForTest(source, FileTransferMode.CUT)
             activity.findViewById<View>(R.id.btnPasteFile).performClick()
             awaitFileTransfer(activity)
@@ -1300,6 +1326,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
+            selectLocalSource(activity)
             beginFileTransfer(activity, sourceDirectory, FileTransferMode.CUT)
             val transferController = activity.fileTransferControllerForTest
             val transfer = checkNotNull(transferController.pendingTransfer)
@@ -1336,6 +1363,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
+            selectLocalSource(activity)
             val transfer = PendingFileTransfer(
                 sourceFile.absolutePath,
                 FileTransferMode.COPY,
@@ -1369,6 +1397,7 @@ class MainActivityFileTransferToolbarTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
+            selectLocalSource(activity)
             beginFileTransfer(activity, sourceDirectory, FileTransferMode.CUT)
             val transferController = activity.fileTransferControllerForTest
             val transfer = checkNotNull(transferController.pendingTransfer)
@@ -1397,6 +1426,12 @@ class MainActivityFileTransferToolbarTest {
         } finally {
             controller.pause().stop().destroy()
         }
+    }
+
+    private fun selectLocalSource(activity: MainActivity) {
+        assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+        activity.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun prepareBrowserPreferences(destination: File) {

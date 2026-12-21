@@ -36,25 +36,28 @@
         <LinearLayout
             android:id="@+id/linearLayoutTitle"
             android:layout_width="match_parent"
-            android:layout_height="28dp"
+            android:layout_height="wrap_content"
+            android:minHeight="28dp"
             android:background="@android:color/transparent"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <TextView
-                android:layout_width="wrap_content"
+                android:id="@+id/tvBrowserTitle"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:includeFontPadding="false"
+                android:layout_weight="1"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="12dp"
+                android:autoSizeMaxTextSize="@dimen/text_app_title"
+                android:autoSizeStepGranularity="1px"
+                android:maxLines="1"
                 android:fontFamily="sans-serif-medium"
+                android:includeFontPadding="false"
+                android:letterSpacing="-0.02"
                 android:text="@string/app_name"
                 android:textColor="@color/comiclab_text_primary"
-                android:textSize="@dimen/text_app_title"
-                android:letterSpacing="-0.02" />
-
-            <View
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1" />
+                android:textSize="@dimen/text_app_title" />
 
             <ImageButton
                 android:id="@+id/btnIncognitoMode"
@@ -91,12 +94,30 @@
                 android:src="@drawable/png_cog_icon"
                 android:tint="@color/comiclab_icon" />
         </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/linearLayoutTool"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="12dp"
+        android:background="@drawable/bg_file_picker_card"
+        android:elevation="@dimen/card_elevation"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@+id/layoutHeaderCard">
 
         <LinearLayout
             android:id="@+id/linearLayoutPath"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
-            android:layout_marginTop="6dp"
+            android:layout_height="wrap_content"
+            android:minHeight="28dp"
+            android:layout_marginTop="10dp"
             android:background="@android:color/transparent"
             android:gravity="center_vertical"
             android:orientation="horizontal">
@@ -104,7 +125,8 @@
             <EditText
                 android:id="@+id/etPath"
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="28dp"
                 android:background="@android:color/transparent"
                 android:clickable="false"
                 android:ellipsize="end"
@@ -117,166 +139,168 @@
                 android:textColor="@color/comiclab_text_secondary"
                 android:textSize="@dimen/text_value" />
         </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="4dp">
+
+            <ImageButton
+                android:id="@+id/btnFavoritePaths"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/favorite_paths"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_mark_direct_icon"
+                android:tint="@color/comiclab_icon" />
+
+            <ImageButton
+                android:id="@+id/btnFavoriteComics"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/favorite_comics"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_mark_file_icon"
+                android:tint="@color/comiclab_icon" />
+
+            <ImageButton
+                android:id="@+id/btnReadingHistory"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/reading_history"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_read_history_icon"
+                android:tint="@color/comiclab_icon" />
+
+            <View
+                android:id="@+id/toolbarModeSpacer"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnSort"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/sort"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_sort_icon"
+                android:tint="@color/comiclab_icon" />
+
+            <ImageButton
+                android:id="@+id/btnClassify"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/classify_comics"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_classify_icon"
+                android:tint="@color/comiclab_icon" />
+
+            <ImageButton
+                android:id="@+id/btnSearch"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/search"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_search_icon"
+                android:tint="@color/comiclab_icon" />
+
+            <ImageButton
+                android:id="@+id/btnBack"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/back"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_back_icon"
+                android:tint="@color/comiclab_icon" />
+
+            <ImageButton
+                android:id="@+id/btnCreateTransferDirectory"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/create_directory_name"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_folder_add"
+                android:tint="@color/comiclab_icon"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/btnPasteFile"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/paste_file"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_file_copy_icon"
+                android:tint="@color/comiclab_icon"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/btnExitFileTransfer"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/exit_file_transfer"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_file_transfer_exit_icon"
+                android:tint="@color/comiclab_danger"
+                android:visibility="gone" />
+
+            <ImageButton
+                android:id="@+id/btnTransferParent"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="16dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/go_parent_directory"
+                android:padding="4dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/png_back_icon"
+                android:tint="@color/comiclab_icon"
+                android:visibility="gone" />
+        </LinearLayout>
     </LinearLayout>
 
-    <LinearLayout
-        android:id="@+id/linearLayoutTool"
+    <ViewStub
+        android:id="@+id/homeContentStub"
+        android:layout="@layout/view_home_content"
         android:layout_width="0dp"
-        android:layout_height="52dp"
-        android:layout_marginStart="12dp"
-        android:layout_marginTop="10dp"
-        android:layout_marginEnd="12dp"
-        android:background="@drawable/bg_file_picker_card"
+        android:layout_height="0dp"
         android:elevation="@dimen/card_elevation"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/sourceSwitchDock"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/layoutHeaderCard">
-
-        <ImageButton
-            android:id="@+id/btnFavoritePaths"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/favorite_paths"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_mark_direct_icon"
-            android:tint="@color/comiclab_icon" />
-
-        <ImageButton
-            android:id="@+id/btnFavoriteComics"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/favorite_comics"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_mark_file_icon"
-            android:tint="@color/comiclab_icon" />
-
-        <ImageButton
-            android:id="@+id/btnReadingHistory"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/reading_history"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_read_history_icon"
-            android:tint="@color/comiclab_icon" />
-
-        <View
-            android:id="@+id/toolbarModeSpacer"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1" />
-
-        <ImageButton
-            android:id="@+id/btnSort"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/sort"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_sort_icon"
-            android:tint="@color/comiclab_icon" />
-
-        <ImageButton
-            android:id="@+id/btnClassify"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/classify_comics"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_classify_icon"
-            android:tint="@color/comiclab_icon" />
-
-        <ImageButton
-            android:id="@+id/btnSearch"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/search"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_search_icon"
-            android:tint="@color/comiclab_icon" />
-
-        <ImageButton
-            android:id="@+id/btnBack"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/back"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_back_icon"
-            android:tint="@color/comiclab_icon" />
-
-        <ImageButton
-            android:id="@+id/btnCreateTransferDirectory"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/create_directory_name"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_folder_add"
-            android:tint="@color/comiclab_icon"
-            android:visibility="gone" />
-
-        <ImageButton
-            android:id="@+id/btnPasteFile"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/paste_file"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_file_copy_icon"
-            android:tint="@color/comiclab_icon"
-            android:visibility="gone" />
-
-        <ImageButton
-            android:id="@+id/btnExitFileTransfer"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/exit_file_transfer"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_file_transfer_exit_icon"
-            android:tint="@color/comiclab_danger"
-            android:visibility="gone" />
-
-        <ImageButton
-            android:id="@+id/btnTransferParent"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="16dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/go_parent_directory"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/png_back_icon"
-            android:tint="@color/comiclab_icon"
-            android:visibility="gone" />
-    </LinearLayout>
+        app:layout_constraintTop_toBottomOf="@+id/layoutHeaderCard" />
 
     <FrameLayout
         android:id="@+id/fileListPanel"
@@ -306,10 +330,11 @@
                 android:layout_height="match_parent"
                 android:background="@android:color/transparent"
                 android:choiceMode="none"
-                android:clipToPadding="true"
+                android:clipToPadding="false"
                 android:divider="@drawable/divider_file_picker_item"
                 android:dividerHeight="1dp"
                 android:listSelector="@android:color/transparent"
+                android:paddingBottom="64dp"
                 android:saveEnabled="false" />
             <TextView
                 android:id="@+id/tvPrivacyPullHint"
@@ -461,10 +486,11 @@
                         android:layout_height="match_parent"
                         android:background="@android:color/transparent"
                         android:choiceMode="none"
-                        android:clipToPadding="true"
+                        android:clipToPadding="false"
                         android:divider="@drawable/divider_file_picker_item"
                         android:dividerHeight="1dp"
                         android:listSelector="@android:color/transparent"
+                        android:paddingBottom="64dp"
                         android:visibility="gone" />
 
                     <LinearLayout
@@ -498,7 +524,7 @@
                     android:gravity="center"
                     android:orientation="vertical"
                     android:paddingTop="6dp"
-                    android:paddingBottom="6dp"
+                    android:paddingBottom="70dp"
                     android:paddingStart="24dp"
                     android:paddingEnd="24dp"
                     android:visibility="gone">
@@ -530,7 +556,7 @@
                     android:paddingStart="16dp"
                     android:paddingTop="6dp"
                     android:paddingEnd="16dp"
-                    android:paddingBottom="6dp"
+                    android:paddingBottom="70dp"
                     android:text="@string/nas_empty_directory"
                     android:textColor="@color/comiclab_text_secondary"
                     android:textSize="@dimen/text_caption"
@@ -543,101 +569,146 @@
             android:layout_width="0dp"
             android:layout_height="0dp"
             android:visibility="gone" />
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/sourceSwitchDock"
+        android:layout_width="0dp"
+        android:layout_height="64dp"
+        android:background="@android:color/transparent"
+        android:elevation="2dp"
+        android:focusable="false"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:visibility="visible"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
 
         <FrameLayout
-            android:id="@+id/sourceSwitchDock"
-            android:layout_width="match_parent"
-            android:layout_height="64dp"
-            android:layout_gravity="bottom|center_horizontal"
-            android:background="@android:color/transparent"
-            android:focusable="false"
-            android:visibility="gone">
+            android:id="@+id/sourceSwitchTrack"
+            android:layout_width="287dp"
+            android:layout_height="48dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_file_source_switch_track"
+            android:clipToOutline="true"
+            android:elevation="2dp"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp">
 
-            <FrameLayout
-                android:id="@+id/sourceSwitchTrack"
-                android:layout_width="194dp"
-                android:layout_height="48dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_file_source_switch_track"
-                android:clipToOutline="true"
-                android:elevation="2dp"
-                android:padding="4dp">
+            <View
+                android:id="@+id/sourceSwitchThumb"
+                android:layout_width="93dp"
+                android:layout_height="40dp"
+                android:layout_gravity="start|center_vertical"
+                android:background="@drawable/bg_file_source_switch_thumb" />
 
-                <View
-                    android:id="@+id/sourceSwitchThumb"
-                    android:layout_width="93dp"
-                    android:layout_height="40dp"
-                    android:layout_gravity="start|center_vertical"
-                    android:background="@drawable/bg_file_source_switch_thumb" />
+            <LinearLayout
+                android:id="@+id/sourceSwitchButtons"
+                android:baselineAligned="false"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="horizontal">
 
                 <LinearLayout
-                    android:layout_width="match_parent"
+                    android:id="@+id/btnSourceNas"
+                    android:layout_width="0dp"
                     android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="@string/source_nas"
+                    android:focusable="true"
+                    android:gravity="center"
                     android:orientation="horizontal">
 
-                    <LinearLayout
-                        android:id="@+id/btnSourceNas"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:clickable="true"
-                        android:contentDescription="@string/source_nas"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:orientation="horizontal">
+                    <ImageView
+                        android:id="@+id/ivSourceNasIcon"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_nas_server"
+                        app:tint="@color/comiclab_text_secondary" />
 
-                        <ImageView
-                            android:id="@+id/ivSourceNasIcon"
-                            android:layout_width="16dp"
-                            android:layout_height="16dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_nas_server"
-                            android:tint="@color/comiclab_text_secondary" />
-
-                        <TextView
-                            android:id="@+id/tvSourceNasLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:fontFamily="sans-serif-medium"
-                            android:text="@string/source_nas"
-                            android:textColor="@color/comiclab_text_secondary"
-                            android:textSize="13sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:id="@+id/btnSourceLocal"
-                        android:layout_width="0dp"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:clickable="true"
-                        android:contentDescription="@string/source_local"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:orientation="horizontal">
-
-                        <ImageView
-                            android:id="@+id/ivSourceLocalIcon"
-                            android:layout_width="16dp"
-                            android:layout_height="16dp"
-                            android:contentDescription="@null"
-                            android:src="@drawable/ic_source_phone"
-                            android:tint="@color/comiclab_text_on_accent" />
-
-                        <TextView
-                            android:id="@+id/tvSourceLocalLabel"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:fontFamily="sans-serif-medium"
-                            android:text="@string/source_local"
-                            android:textColor="@color/comiclab_text_on_accent"
-                            android:textSize="13sp" />
-                    </LinearLayout>
+                    <TextView
+                        android:id="@+id/tvSourceNasLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
+                        android:text="@string/source_nas"
+                        android:textColor="@color/comiclab_text_secondary"
+                        android:textSize="13sp" />
                 </LinearLayout>
-            </FrameLayout>
+
+                <LinearLayout
+                    android:id="@+id/btnSourceHome"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="@string/source_home"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:id="@+id/ivSourceHomeIcon"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_source_home"
+                        app:tint="@color/comiclab_text_on_accent" />
+
+                    <TextView
+                        android:id="@+id/tvSourceHomeLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
+                        android:text="@string/source_home"
+                        android:textColor="@color/comiclab_text_on_accent"
+                        android:textSize="13sp" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/btnSourceLocal"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:clickable="true"
+                    android:contentDescription="@string/source_local"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal">
+
+                    <ImageView
+                        android:id="@+id/ivSourceLocalIcon"
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_source_phone"
+                        app:tint="@color/comiclab_text_secondary" />
+
+                    <TextView
+                        android:id="@+id/tvSourceLocalLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
+                        android:text="@string/source_local"
+                        android:textColor="@color/comiclab_text_secondary"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
         </FrameLayout>
     </FrameLayout>
 

@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.comiclab.core.nas.NasCachedArchiveStore
 import com.example.comiclab.core.settings.ComicLabProgressFileVersion
 import com.example.comiclab.ebook.ReaderFileDetector
+import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -82,10 +83,14 @@ object ReadingHistoryStore {
         checkNotNull(readStoredItems(context)) { context.getString(com.example.comiclab.R.string.reading_history_read_failed) }
     }
 
-    fun items(context: Context): List<Item> {
-        val storedItems = readStoredItems(context) ?: return emptyList()
+    fun items(context: Context): List<Item> = itemsOrNull(context).orEmpty()
+
+    internal fun itemsOrNull(context: Context, accept: ((File) -> Boolean)? = null): List<Item>? {
+        val storedItems = readStoredItems(context) ?: return null
+        if (accept != null && storedItems.size > MAX_HISTORY_COUNT) return null
         val visibleItems = storedItems.mapNotNull { storedItem ->
             val file = File(storedItem.path)
+            if (accept != null && !accept(file)) return@mapNotNull null
             if (!ReaderFileDetector.isSupported(file) && !NasCachedArchiveStore.isMissingCacheFile(context, file)) {
                 return@mapNotNull null
             }
@@ -99,6 +104,23 @@ object ReadingHistoryStore {
         }
 
         return visibleItems
+    }
+
+    @Synchronized
+    internal fun removeOrdinaryItem(
+        context: Context,
+        target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
+        expectedLastReadAt: Long
+    ): Boolean {
+        val storedItems = readStoredItems(context) ?: return false
+        if (storedItems.size > MAX_HISTORY_COUNT) return false
+        val path = target.file.absolutePath
+        if (storedItems.none { it.path == path && it.lastReadAt == expectedLastReadAt }) return false
+        if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, target)) return false
+        val updatedItems = storedItems.filterNot { it.path == path && it.lastReadAt == expectedLastReadAt }
+        saveStoredItems(context, updatedItems, storedItems)
+        val verified = readStoredItems(context) ?: return false
+        return verified.none { it.path == path && it.lastReadAt == expectedLastReadAt }
     }
 
     @Synchronized

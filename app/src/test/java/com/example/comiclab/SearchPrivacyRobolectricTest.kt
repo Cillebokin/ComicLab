@@ -109,6 +109,7 @@ class SearchPrivacyRobolectricTest {
         val main = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val browser = main.get()
+            assertTrue(browser.findViewById<View>(R.id.btnSourceLocal).performClick())
             awaitWorker(browser.directoryLoadExecutorForTest)
             assertTrue(browser.enterPrivacyBrowser(PrivacySessionManager.sessionEpoch))
             awaitWorker(browser.directoryLoadExecutorForTest)

@@ -1,7 +1,8 @@
 <resources>
     <string name="app_name">ComicLab</string>
+    <string name="source_home">首页</string>
     <string name="source_nas">NAS</string>
-    <string name="source_local">本机</string>
+    <string name="source_local">本地</string>
     <string name="nas_not_connected_path">NAS / 未连接</string>
     <string name="nas_not_connected_title">NAS尚未连接</string>
     <string name="nas_not_connected_message">添加共享后，可在这里查看漫画</string>
@@ -16,6 +17,9 @@
     <string name="nas_directory_password_required">此共享没有可用的已保存密码，请在NAS设置中重新保存密码</string>
     <string name="nas_enter_password">输入密码</string>
     <string name="nas_cache_entry_missing">NAS · 缓存已清理</string>
+    <string name="home_nas_cache_redownload">需重新下载</string>
+    <string name="home_nas_missing_subtitle">%1$s · %2$s</string>
+    <string name="home_nas_missing_subtitle_with_time">%1$s · %2$s · %3$s</string>
     <string name="nas_cache_source_unknown">请从原 NAS 目录重新打开这本漫画，以恢复下载入口</string>
     <string name="nas_cache_share_unavailable">原 NAS 共享不可用，请检查 NAS 设置</string>
     <string name="nas_cache_archive_updated">远端漫画已更新</string>
@@ -165,6 +169,7 @@
     <string name="help_load_configuration">加载配置</string>
     <string name="help_windows_share_setup">共享设置</string>
     <string name="help_incognito_mode">无痕模式</string>
+    <string name="enable_home">启用首页</string>
     <string name="dark_mode">深色模式</string>
     <string name="reading_history">阅读历史</string>
     <string name="reading_history_empty">暂无阅读历史</string>
@@ -634,4 +639,31 @@
     <string name="privacy_independent_mark_removed">已取消独立标记，外层隐私目录仍会保护此文件夹。</string>
     <string name="privacy_directory_write_failed">无法更新隐私标记，请重试。</string>
     <string name="privacy_exit_space">退出隐私空间</string>
+    <string name="home_section_last_read">上次阅读</string>
+    <string name="home_section_recent_reads">最近阅读</string>
+    <string name="home_section_favorite_books">我的收藏</string>
+    <string name="home_section_favorite_paths">收藏路径</string>
+    <string name="home_action_all">全部</string>
+    <string name="home_action_continue">@string/continue_reading</string>
+    <string name="home_source_local">本地</string>
+    <string name="home_action_browse_local">浏览本地</string>
+    <string name="home_action_browse_nas">浏览 NAS</string>
+    <string name="home_action_grant_storage">授予存储权限</string>
+    <string name="home_hero_empty_title">翻开第一本书</string>
+    <string name="home_recent_empty_message">暂无最近阅读</string>
+    <string name="home_favorites_empty_message">暂无收藏文件</string>
+    <string name="home_paths_empty_message">暂无收藏路径</string>
+    <string name="home_progress_pages">%1$d / %2$d</string>
+    <string name="home_progress_percent">已读 %1$d%%</string>
+    <string name="home_hero_meta_two">%1$s · %2$s</string>
+    <string name="home_menu_remove_history">移出历史</string>
+    <string name="home_menu_remove_favorite">取消收藏</string>
+    <string name="home_remove_failed">操作失败，已保留原数据</string>
+    <string name="home_item_removed_retry">内容已变化，请重新选择</string>
+    <string name="home_a11y_all_recent">查看全部最近阅读</string>
+    <string name="home_a11y_all_favorites">查看全部收藏书籍</string>
+    <string name="home_a11y_all_paths">查看全部收藏路径</string>
+    <string name="home_a11y_continue_reading_book">继续阅读：%1$s</string>
+    <string name="home_a11y_book_summary">%1$s，%2$s</string>
+    <string name="home_a11y_folder_summary">%1$s，%2$s</string>
 </resources>

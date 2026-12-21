@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.View
 import android.widget.ListView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -74,11 +75,10 @@ class DirectoryBrowserR18DeviceAcceptanceTest {
                 "am start -n com.example.comiclab/.MainActivity -f 0x10008000"
             )
             activity = awaitMainActivity(instrumentation)
-            assertEquals(
-                fixtureRoot.absolutePath,
-                onMain(instrumentation) { activity!!.currentPathForTest }
-            )
-
+            onMain(instrumentation) {
+                assertTrue(activity!!.findViewById<View>(R.id.btnSourceLocal).performClick())
+            }
+            instrumentation.waitForIdleSync()
             val fileList = activity!!.findViewById<ListView>(R.id.listFiles)
             awaitCondition(instrumentation) {
                 onMain(instrumentation) {

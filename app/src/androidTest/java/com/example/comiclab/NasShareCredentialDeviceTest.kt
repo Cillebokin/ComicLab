@@ -219,6 +219,7 @@ class NasShareCredentialDeviceTest {
             NasShareStore.setDownloadPath(app, destination)
 
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { assertTrue(it.findViewById<View>(R.id.btnSourceLocal).performClick()) }
                 fun withLocalList(check: (ListView) -> Boolean) =
                     withNasActivity(scenario) { check(it.findViewById(R.id.listFiles)) }
                 fun atAnchor(list: ListView, position: Int): Boolean =

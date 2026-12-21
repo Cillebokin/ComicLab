@@ -80,7 +80,8 @@ data class ComicLabAppSettings(
     val customReaderBrightnessEnabled: Boolean? = null,
     val enhancementScale: Int? = null,
     val customReaderBrightness: Int? = null,
-    val showFileReadingProgress: Boolean? = null
+    val showFileReadingProgress: Boolean? = null,
+    val homeEnabled: Boolean? = null
 )
 
 data class ComicLabConfiguration(
@@ -171,6 +172,7 @@ object ComicLabConfigurationJson {
             })
 
         val settings = JSONObject()
+        configuration.appSettings.homeEnabled?.let { settings.put("homeEnabled", it) }
         configuration.appSettings.darkModeEnabled?.let {
             settings.put("darkModeEnabled", it)
         }
@@ -306,6 +308,10 @@ object ComicLabConfigurationJson {
             ComicLabAppSettings()
         } else {
             ComicLabAppSettings(
+                homeEnabled = settingsObject.optionalBoolean("homeEnabled")
+                    .also {
+                        if (settingsObject.has("homeEnabled") && it == null) skippedEntries++
+                    },
                 darkModeEnabled = settingsObject.optionalBoolean("darkModeEnabled")
                     .also {
                         if (settingsObject.has("darkModeEnabled") && it == null) skippedEntries++
@@ -518,6 +524,7 @@ object ComicLabConfigurationMerger {
         imported: ComicLabAppSettings
     ): ComicLabAppSettings {
         return ComicLabAppSettings(
+            homeEnabled = imported.homeEnabled ?: current.homeEnabled,
             darkModeEnabled = imported.darkModeEnabled ?: current.darkModeEnabled,
             languageTag = imported.languageTag ?: current.languageTag,
             enhancementScale = imported.enhancementScale ?: current.enhancementScale,

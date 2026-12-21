@@ -19,6 +19,12 @@ object AppSettings {
     const val DEFAULT_DOUBLE_PAGE_READING_ENABLED = AppSettingsStore.DEFAULT_DOUBLE_PAGE_READING_ENABLED
     const val DEFAULT_DOUBLE_PAGE_COVER_SINGLE = AppSettingsStore.DEFAULT_DOUBLE_PAGE_COVER_SINGLE
 
+    fun isHomeEnabled(context: Context): Boolean = AppSettingsStore.isHomeEnabled(context)
+
+    fun setHomeEnabled(context: Context, enabled: Boolean) {
+        AppSettingsStore.setHomeEnabled(context, enabled)
+    }
+
     fun isDarkModeEnabled(context: Context): Boolean =
         AppSettingsStore.isDarkModeEnabled(context)
 
@@ -110,6 +116,7 @@ object AppSettings {
 
     fun snapshot(context: Context): ComicLabAppSettings {
         return ComicLabAppSettings(
+            homeEnabled = isHomeEnabled(context),
             darkModeEnabled = isDarkModeEnabled(context),
             languageTag = AppCompatDelegate.getApplicationLocales().toLanguageTags(),
             readingDirection = getReadingDirection(context),
@@ -128,6 +135,10 @@ object AppSettings {
 
     fun applySnapshot(context: Context, settings: ComicLabAppSettings): Int {
         var appliedCount = 0
+        settings.homeEnabled?.let {
+            setHomeEnabled(context, it)
+            appliedCount++
+        }
         settings.darkModeEnabled?.let {
             setDarkModeEnabled(context, it)
             appliedCount++

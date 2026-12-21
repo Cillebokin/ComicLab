@@ -367,6 +367,18 @@ class EbookReaderDeviceAcceptanceTest {
         check("Status: ok" in launchOutput)
         val browser = awaitBrowser().also { browserActivity = it }
         onMain {
+            assertTrue(browser.findViewById<View>(R.id.btnSourceLocal).performClick())
+        }
+        awaitCondition("local browser did not finish initial load") {
+            browser.directoryLoadExecutorForTest.submit {}.get(5, TimeUnit.SECONDS)
+            onMain {
+                browser.findViewById<View>(R.id.btnSourceLocal).isSelected &&
+                    browser.findViewById<android.widget.ListView>(R.id.listFiles).let { list ->
+                        list.adapter != null && list.isShown
+                    }
+            }
+        }
+        onMain {
             browser.currentPathForTest = destination.absolutePath
             browser.beginFileTransferForTest(original, FileTransferMode.CUT)
             assertTrue(browser.findViewById<View>(R.id.btnPasteFile).performClick())

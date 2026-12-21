@@ -392,7 +392,10 @@ internal object NasShareArchiveDownloader {
             }
         } catch (exception: Exception) {
             if (!ready) throw exception
-            Log.w("ComicLabNAS", "SMB cleanup failed after NAS download was published", exception)
+            Log.w(
+                "ComicLabNAS",
+                "SMB cleanup failed after NAS download was published (${exception.javaClass.simpleName})"
+            )
         } finally {
             try {
                 if (staged && !ready) temporary.delete()

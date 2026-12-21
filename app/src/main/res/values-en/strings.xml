@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ComicLab</string>
+    <string name="source_home">Home</string>
     <string name="source_nas">NAS</string>
     <string name="source_local">Local</string>
     <string name="nas_not_connected_path">NAS / Not connected</string>
@@ -17,6 +18,9 @@
     <string name="nas_directory_password_required">No saved password is available for this share. Save the password again in NAS settings</string>
     <string name="nas_enter_password">Enter password</string>
     <string name="nas_cache_entry_missing">NAS · Cache cleared</string>
+    <string name="home_nas_cache_redownload">Redownload required</string>
+    <string name="home_nas_missing_subtitle">%1$s · %2$s</string>
+    <string name="home_nas_missing_subtitle_with_time">%1$s · %2$s · %3$s</string>
     <string name="nas_cache_source_unknown">Reopen this comic from its original NAS folder to restore the download shortcut</string>
     <string name="nas_cache_share_unavailable">The original NAS share is unavailable. Check your NAS settings</string>
     <string name="nas_cache_archive_updated">Comic updated on NAS</string>
@@ -166,6 +170,7 @@
     <string name="help_load_configuration">Load configuration</string>
     <string name="help_windows_share_setup">Share settings</string>
     <string name="help_incognito_mode">Incognito mode</string>
+    <string name="enable_home">Enable home</string>
     <string name="dark_mode">Dark mode</string>
     <string name="reading_history">Reading history</string>
     <string name="reading_history_empty">No reading history</string>
@@ -636,4 +641,31 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="privacy_independent_mark_removed">Independent mark removed. The enclosing private folder still protects this folder.</string>
     <string name="privacy_directory_write_failed">Could not update the privacy mark. Try again.</string>
     <string name="privacy_exit_space">Exit Privacy Space</string>
+    <string name="home_section_last_read">Last read</string>
+    <string name="home_section_recent_reads">Recent reads</string>
+    <string name="home_section_favorite_books">My favorites</string>
+    <string name="home_section_favorite_paths">Favorite folders</string>
+    <string name="home_action_all">All</string>
+    <string name="home_action_continue">Continue</string>
+    <string name="home_source_local">Local</string>
+    <string name="home_action_browse_local">Browse local</string>
+    <string name="home_action_browse_nas">Browse NAS</string>
+    <string name="home_action_grant_storage">Grant storage access</string>
+    <string name="home_hero_empty_title">Open your first book</string>
+    <string name="home_recent_empty_message">No recent reads</string>
+    <string name="home_favorites_empty_message">No favorite files</string>
+    <string name="home_paths_empty_message">No favorite folders</string>
+    <string name="home_progress_pages">%1$d / %2$d</string>
+    <string name="home_progress_percent">Read %1$d%%</string>
+    <string name="home_hero_meta_two">%1$s · %2$s</string>
+    <string name="home_menu_remove_history">Remove from history</string>
+    <string name="home_menu_remove_favorite">Remove from favorites</string>
+    <string name="home_remove_failed">Action failed. Existing data was preserved</string>
+    <string name="home_item_removed_retry">Item changed. Please select again</string>
+    <string name="home_a11y_all_recent">View all recent reads</string>
+    <string name="home_a11y_all_favorites">View all favorite books</string>
+    <string name="home_a11y_all_paths">View all favorite folders</string>
+    <string name="home_a11y_continue_reading_book">Continue reading: %1$s</string>
+    <string name="home_a11y_book_summary">%1$s, %2$s</string>
+    <string name="home_a11y_folder_summary">%1$s, %2$s</string>
 </resources>

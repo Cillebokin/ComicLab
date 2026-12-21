@@ -19,7 +19,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [com.example.comiclab.ShadowManageExternalStorage::class])
 class PanelComicProgressRobolectricTest {
     @Test fun openPanelsRefreshAfterDelayedProgressWriteAndStopListeningWhenClosed() {
         val context = RuntimeEnvironment.getApplication()
@@ -178,6 +178,206 @@ class PanelComicProgressRobolectricTest {
             ReadingHistoryStore.clear(context)
             comic.delete()
             epub.delete()
+        }
+    }
+
+    @Test
+    fun ordinaryOnlyPanelsReflectDelayedWritesKeepHiddenRowsAndIgnoreAfterClose() {
+        val context = RuntimeEnvironment.getApplication()
+        val storageRoot = File(context.cacheDir, "ordinary_progress_${System.nanoTime()}").apply { check(mkdirs()) }
+        org.robolectric.shadows.ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
+        val comic = File(storageRoot, "manga.cbz").apply {
+            ZipOutputStream(outputStream()).use { zip ->
+                repeat(4) { i ->
+                    zip.putNextEntry(ZipEntry("$i.jpg"))
+                    zip.write(byteArrayOf(1, 2, 3))
+                    zip.closeEntry()
+                }
+            }
+        }
+        val epub = File(storageRoot, "novel.epub").apply { writeText("epub") }
+        val share = com.example.comiclab.core.nas.NasShareProfile("s1", "NAS", "127.0.0.1", "comics", "u", false)
+        val pendingEntry = com.example.comiclab.core.nas.NasDirectoryEntry("pending.cbz", "sub/pending.cbz", false, 64L, 1_700_000_000_000L)
+        val missingEntry = com.example.comiclab.core.nas.NasDirectoryEntry("missing.cbz", "sub/missing.cbz", false, 64L, 2_000_000_000_000L)
+        val cacheRoot = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheDirectory(context.cacheDir)
+        val pendingNas = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheFile(cacheRoot, share, pendingEntry).apply {
+            parentFile?.mkdirs()
+            ZipOutputStream(outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("0.jpg"))
+                zip.write(byteArrayOf(1, 2, 3))
+                zip.closeEntry()
+            }
+            com.example.comiclab.core.nas.NasCachedArchiveStore.prepareForReading(context, this, share, pendingEntry, downloaded = true)
+        }
+        val missingNas = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheFile(cacheRoot, share, missingEntry).apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04))
+            com.example.comiclab.core.nas.NasCachedArchiveStore.prepareForReading(context, this, share, missingEntry, downloaded = true)
+            assertTrue(delete())
+        }
+
+        val initialComicModifiedAt = comic.lastModified()
+        val initialEpubModifiedAt = epub.lastModified()
+        val initialPendingModifiedAt = pendingNas.lastModified()
+
+        FavoriteComicStore.clear(context)
+        ReadingHistoryStore.clear(context)
+        val now = System.currentTimeMillis()
+        val favItems = mutableListOf(
+            FavoriteComicStore.Item(comic, now, comic.length(), comic.lastModified()),
+            FavoriteComicStore.Item(epub, now, epub.length(), epub.lastModified()),
+            FavoriteComicStore.Item(pendingNas, now, pendingNas.length(), pendingNas.lastModified()),
+            FavoriteComicStore.Item(missingNas, now, 64L, 2_000_000_000_000L)
+        )
+        val histItems = mutableListOf(
+            ReadingHistoryStore.Item(comic, now, comic.length(), comic.lastModified()),
+            ReadingHistoryStore.Item(epub, now, epub.length(), epub.lastModified()),
+            ReadingHistoryStore.Item(pendingNas, now, pendingNas.length(), pendingNas.lastModified()),
+            ReadingHistoryStore.Item(missingNas, now, 64L, 2_000_000_000_000L)
+        )
+
+        var pendingAvailable = false
+        val favorite = FavoriteComicAdapter(
+            context = context,
+            items = favItems,
+            onItemClick = {},
+            onJumpToPath = {},
+            onItemsEmptyChanged = {},
+            ordinaryOnly = true,
+            isOrdinaryProgressAvailable = { file -> file != pendingNas || pendingAvailable }
+        )
+        val history = ReadingHistoryAdapter(
+            context = context,
+            items = histItems,
+            onItemClick = {},
+            onJumpToPath = {},
+            onItemsEmptyChanged = {},
+            ordinaryOnly = true,
+            isOrdinaryProgressAvailable = { file -> file != pendingNas || pendingAvailable }
+        )
+
+        try {
+            val id = context.resources.getIdentifier("progressPanelReading", "id", context.packageName)
+
+            fun assertBar(
+                list: androidx.recyclerview.widget.RecyclerView,
+                pos: Int,
+                expectedVis: Int,
+                expectedMax: Int,
+                expectedProgress: Int
+            ) {
+                list.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(480, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY)
+                )
+                list.layout(0, 0, 480, 800)
+                val bar = checkNotNull(list.findViewHolderForAdapterPosition(pos)?.itemView?.findViewById<ProgressBar>(id))
+                assertEquals(expectedVis, bar.visibility)
+                assertEquals(expectedMax, bar.max)
+                assertEquals(expectedProgress, bar.progress)
+                assertNull(bar.contentDescription)
+            }
+
+            withVisibleRecyclerViewHolder(favorite, 0) { holder ->
+                val list = holder.itemView.parent as androidx.recyclerview.widget.RecyclerView
+                // Unknown progress starts hidden across comic, epub, pendingNas, missingNas.
+                for (pos in 0..3) {
+                    assertBar(list, pos, android.view.View.GONE, 1, 0)
+                }
+
+                // Delayed write for manga (with totalCount) & ebook updates actual rows without changing timestamps.
+                ReaderProgressStore.prepareSave(context, comic, 1, 0, totalCount = 4).commit()
+                EbookProgressStore.save(context, epub, EbookProgress(2, 0.0f), chapterCount = 4)
+                ReaderProgressStore.prepareSave(context, pendingNas, 0, 10, coveredPosition = 0, totalCount = 2).commit()
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+
+                assertBar(list, 0, android.view.View.VISIBLE, 4, 2)
+                assertBar(list, 1, android.view.View.VISIBLE, EbookReaderProgressMapper.SLIDER_MAX, 500)
+                // Pending timestamp & missing NAS cache MUST stay hidden even after delayed progress writes!
+                assertBar(list, 2, android.view.View.GONE, 1, 0)
+                assertBar(list, 3, android.view.View.GONE, 1, 0)
+
+                assertEquals(initialComicModifiedAt, comic.lastModified())
+                assertEquals(initialEpubModifiedAt, epub.lastModified())
+                assertEquals(initialPendingModifiedAt, pendingNas.lastModified())
+
+                // Close stops further delayed progress updates on bound views.
+                favorite.close()
+                ReaderProgressStore.prepareSave(context, comic, 3, 0, totalCount = 4).commit()
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+                assertBar(list, 0, android.view.View.VISIBLE, 4, 2)
+            }
+
+            // ReadingHistoryAdapter (row 0 = DateHeader, rows 1..4 = items) also updates & respects close().
+            ReaderProgressStore.prepareSave(context, comic, 0, 0, totalCount = 4).commit()
+            withVisibleRecyclerViewHolder(history, 1) { holder ->
+                val list = holder.itemView.parent as androidx.recyclerview.widget.RecyclerView
+                assertBar(list, 1, android.view.View.GONE, 1, 0)
+                assertBar(list, 2, android.view.View.VISIBLE, EbookReaderProgressMapper.SLIDER_MAX, 500)
+                assertBar(list, 3, android.view.View.GONE, 1, 0)
+                assertBar(list, 4, android.view.View.GONE, 1, 0)
+
+                ReaderProgressStore.prepareSave(context, comic, 2, 0, totalCount = 4).commit()
+                EbookProgressStore.save(context, epub, EbookProgress(3, 0.0f), chapterCount = 4)
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+
+                assertBar(list, 1, android.view.View.VISIBLE, 4, 3)
+                assertBar(list, 2, android.view.View.VISIBLE, EbookReaderProgressMapper.SLIDER_MAX, 750)
+                assertBar(list, 3, android.view.View.GONE, 1, 0)
+                assertBar(list, 4, android.view.View.GONE, 1, 0)
+
+                history.close()
+                ReaderProgressStore.prepareSave(context, comic, 3, 0, totalCount = 4).commit()
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+                assertBar(list, 1, android.view.View.VISIBLE, 4, 3)
+            }
+        } finally {
+            favorite.close()
+            history.close()
+            ReaderProgressStore.clearSavedReadingProgress(context, comic)
+            ReaderProgressStore.clearSavedReadingProgress(context, pendingNas)
+            EbookProgressStore.clear(context, epub)
+            FavoriteComicStore.clear(context)
+            ReadingHistoryStore.clear(context)
+            cacheRoot.deleteRecursively()
+            storageRoot.deleteRecursively()
+            com.example.comiclab.ShadowManageExternalStorage.allowed = true
+        }
+    }
+
+    @Test
+    fun corruptReaderPrefsOnNasCacheHidesProgressWithoutCrashing() {
+        val context = RuntimeEnvironment.getApplication()
+        val cacheRoot = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheDirectory(context.cacheDir)
+        val share = com.example.comiclab.core.nas.NasShareProfile("s1", "NAS", "10.0.0.1", "comics", "u", false)
+        val entry = com.example.comiclab.core.nas.NasDirectoryEntry("corrupt_nas.cbz", "corrupt_nas.cbz", false, 8L, 1_700_000_000_000L)
+        val nasFile = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheFile(cacheRoot, share, entry).apply {
+            parentFile?.mkdirs()
+            writeBytes(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        }
+        try {
+            com.example.comiclab.core.nas.NasCachedArchiveStore.prepareForReading(context, nasFile, share, entry, downloaded = true)
+            val readerPrefs = context.getSharedPreferences("reader_prefs", android.content.Context.MODE_PRIVATE)
+            val keyPrefix = "${nasFile.absolutePath}:${nasFile.length()}:${nasFile.lastModified()}"
+            readerPrefs.edit()
+                .putInt("${keyPrefix}:position", 999)
+                .putInt("${keyPrefix}:offset", 999)
+                .commit()
+
+            val bar = ProgressBar(context)
+            bar.visibility = android.view.View.VISIBLE
+            bindOrdinaryPanelProgressBar(
+                context = context,
+                file = nasFile,
+                progressBar = bar,
+                fallbackMangaTotalCount = 10,
+                progressAvailable = true
+            )
+            assertEquals(android.view.View.GONE, bar.visibility)
+        } finally {
+            context.getSharedPreferences("reader_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("nas_cached_archive_sources", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+            cacheRoot.deleteRecursively()
         }
     }
 }
