@@ -300,7 +300,11 @@ class HomeContentRobolectricTest {
             val paths = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
             assertEquals(20, paths.adapter!!.itemCount)
             fun pathAt(index: Int) = paths.findViewHolderForAdapterPosition(index)!!.itemView
-            assertEquals(paths.width, pathAt(1).right)
+            val gap = context.resources.getDimensionPixelSize(R.dimen.space_sm)
+            assertEquals(pathAt(0).left, pathAt(1).left)
+            assertEquals(gap, pathAt(1).top - pathAt(0).bottom)
+            assertEquals(gap, pathAt(2).left - pathAt(0).right)
+            assertTrue(pathAt(4).left < paths.width && pathAt(4).right > paths.width)
             assertEquals("SameName", pathAt(0).findViewById<TextView>(R.id.tvHomePathName).text.toString())
             assertEquals("parentOne", pathAt(0).findViewById<TextView>(R.id.tvHomePathMeta).text.toString())
             assertEquals("parentTwo", pathAt(1).findViewById<TextView>(R.id.tvHomePathMeta).text.toString())
@@ -308,8 +312,9 @@ class HomeContentRobolectricTest {
             assertTrue(pathAt(0).contentDescription.contains("parentOne"))
             pathAt(0).performClick()
             assertEquals(dupOne, callbacksMax.openedPaths.single().item.directory)
-            paths.scrollBy(paths.width, 0)
-            assertEquals(context.getString(R.string.home_source_local), pathAt(2).findViewById<TextView>(R.id.tvHomePathMeta).text.toString())
+            assertEquals(View.GONE, pathAt(2).findViewById<TextView>(R.id.tvHomePathMeta).visibility)
+            assertEquals(View.VISIBLE, pathAt(0).findViewById<TextView>(R.id.tvHomePathMeta).visibility)
+            assertEquals(android.text.TextUtils.TruncateAt.MIDDLE, pathAt(2).findViewById<TextView>(R.id.tvHomePathName).ellipsize)
             pathAt(2).performClick()
             assertEquals(pathDirs[2], callbacksMax.openedPaths.last().item.directory)
             paths.scrollBy(paths.width * 20, 0)
@@ -349,6 +354,7 @@ class HomeContentRobolectricTest {
             assertEquals(1, favRv.adapter!!.itemCount)
             assertEquals(1, paths.adapter!!.itemCount)
             assertFalse(paths.canScrollHorizontally(1))
+            assertEquals(paths.width, pathAt(0).width)
             host.rootView.findViewById<View>(R.id.btnHomeRecentAll).performClick()
             host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).performClick()
             host.rootView.findViewById<View>(R.id.btnHomePathsAll).performClick()
@@ -694,6 +700,76 @@ class HomeContentRobolectricTest {
     }
 
     @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h860dp-night-xxhdpi")
+    fun pathCardsAdaptToCountAndWindowWidth() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val folders = listOf("连载追更", "完结收藏", "日漫/短篇集", "国漫/短篇集", "画集与设定集", "周末待读")
+            .map { File(storageRoot, it).apply { check(mkdirs()) } }
+        withHomeHost(executor) { host ->
+            val paths = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
+            val gap = context.resources.getDimensionPixelSize(R.dimen.space_sm)
+            fun item(index: Int) = paths.findViewHolderForAdapterPosition(index)!!.itemView
+            fun refresh(count: Int) {
+                FavoritePathStore.clear(context)
+                folders.take(count).forEach { FavoritePathStore.record(context, it) }
+                host.home.requestRefresh()
+                flushExecutorAndMain(executor)
+                host.layoutRoot(1166, 2580)
+                assertEquals(count, paths.adapter!!.itemCount)
+            }
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            refresh(6)
+            assertTrue(paths.canScrollHorizontally(1))
+            val twoRows = paths.height
+            assertEquals(item(0).height, item(2).height)
+            assertEquals(item(1).bottom, item(3).bottom)
+            refresh(4)
+            assertFalse(paths.canScrollHorizontally(1))
+            assertEquals(paths.width, item(3).right)
+            assertEquals(item(1).bottom, item(3).bottom)
+            refresh(3)
+            assertEquals(twoRows, paths.height)
+            assertEquals(item(0).top, item(2).top)
+            assertEquals(View.GONE, item(2).findViewById<View>(R.id.tvHomePathMeta).visibility)
+            refresh(2)
+            assertEquals(item(0).height, paths.height)
+            assertEquals(gap, item(1).left - item(0).right)
+            assertEquals(paths.width, item(1).right)
+            host.layoutRoot(963, 2000)
+            host.layoutRoot(963, 2000)
+            assertEquals(paths.width, item(1).right)
+            assertFalse(paths.canScrollHorizontally(1))
+            refresh(1)
+            assertEquals(paths.width, item(0).width)
+        }
+    }
+
+    @Test
+    fun largeTextKeepsSingleAndDoubleLinePathCardsAligned() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val original = RuntimeEnvironment.getFontScale()
+        try {
+            RuntimeEnvironment.setFontScale(1.6f)
+            listOf("Series", "Albums", "Manga/Shorts", "Comics/Shorts").forEach {
+                FavoritePathStore.record(context, File(storageRoot, it).apply { check(mkdirs()) })
+            }
+            withHomeHost(executor) { host ->
+                host.home.onShow()
+                flushExecutorAndMain(executor)
+                host.layoutRoot()
+                val paths = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
+                fun item(index: Int) = paths.findViewHolderForAdapterPosition(index)!!.itemView
+                assertEquals(item(0).height, item(2).height)
+                assertEquals(item(1).bottom, item(3).bottom)
+                assertEquals(paths.height, item(3).bottom)
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(original)
+        }
+    }
+
+    @Test
     fun rtlRefreshKeepsHorizontalPositionsAndRightOffsets() {
         val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
         // The first history entry goes to the hero. Leave enough items beyond the anchor.
@@ -712,12 +788,12 @@ class HomeContentRobolectricTest {
             flushExecutorAndMain(executor)
             host.layoutRoot()
             val managers = rows.map { it.layoutManager as LinearLayoutManager }
-            managers.forEach { it.scrollToPositionWithOffset(5, -10) }
+            managers.forEach { it.scrollToPositionWithOffset(4, -10) }
             host.layoutRoot()
             fun assertAnchors() {
                 managers.forEach { manager ->
-                    assertEquals(5, manager.findFirstVisibleItemPosition())
-                    assertEquals(-10, manager.width - manager.findViewByPosition(5)!!.right)
+                    assertEquals(4, manager.findFirstVisibleItemPosition())
+                    assertEquals(-10, manager.width - manager.findViewByPosition(4)!!.right)
                 }
             }
             assertAnchors()
@@ -812,7 +888,7 @@ class HomeContentRobolectricTest {
             scrollRoot.scrollTo(0, 120)
             recentLm.scrollToPositionWithOffset(6, -12)
             favLm.scrollToPositionWithOffset(7, -8)
-            pathsLm.scrollToPositionWithOffset(5, -10)
+            pathsLm.scrollToPositionWithOffset(4, -10)
             host.layoutRoot(width = 360, height = 420)
             val expectedVertical = scrollRoot.scrollY
             val expectedRecentPos = recentLm.findFirstVisibleItemPosition()
@@ -826,9 +902,16 @@ class HomeContentRobolectricTest {
             host.layoutRoot(width = 360, height = 420)
             assertEquals(expectedVertical, scrollRoot.scrollY)
             assertEquals(expectedRecentPos, recentLm.findFirstVisibleItemPosition())
-            assertEquals(5, pathsLm.findFirstVisibleItemPosition())
-            assertEquals(-10, pathsLm.findViewByPosition(5)!!.left)
+            assertEquals(4, pathsLm.findFirstVisibleItemPosition())
+            assertEquals(-10, pathsLm.findViewByPosition(4)!!.left)
             assertEquals(expectedFavPos, favLm.findFirstVisibleItemPosition())
+
+            host.home.onHide()
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot(width = 360, height = 420)
+            assertEquals(4, pathsLm.findFirstVisibleItemPosition())
+            assertEquals(-10, pathsLm.findViewByPosition(4)!!.left)
 
             // Shrink items sharply (keep only 3 history, 2 favorites) -> clamps safely without crash.
             ReadingHistoryStore.clear(context)

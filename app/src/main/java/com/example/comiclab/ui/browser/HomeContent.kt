@@ -27,6 +27,7 @@ import androidx.core.view.doOnNextLayout
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.OrientationHelper
 import androidx.recyclerview.widget.RecyclerView
@@ -205,19 +206,7 @@ internal class HomeContent(
     private val btnPathsAll: View = rootView.findViewById(R.id.btnHomePathsAll)
     private val listPaths: RecyclerView = rootView.findViewById(R.id.listHomePaths)
     private val pathsAdapter = PathAdapter()
-    private val pathsLayoutManager = object : LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false) {
-        private val gap = (8 * context.resources.displayMetrics.density).roundToInt()
-
-        override fun measureChildWithMargins(child: View, widthUsed: Int, heightUsed: Int) {
-            val params = child.layoutParams as RecyclerView.LayoutParams
-            val position = getPosition(child)
-            val available = (width - gap).coerceAtLeast(2)
-            params.width = available / 2 + if (position % 2 == 0) available % 2 else 0
-            params.marginEnd = if (position == itemCount - 1) 0 else gap
-            params.resolveLayoutDirection(layoutDirection)
-            super.measureChildWithMargins(child, widthUsed, heightUsed)
-        }
-    }
+    private val pathsLayoutManager = GridLayoutManager(context, 1, RecyclerView.HORIZONTAL, false)
     private val tvPathsEmpty: View = rootView.findViewById(R.id.tvHomePathsEmpty)
     private val layoutPathsError: View = rootView.findViewById(R.id.layoutHomePathsError)
     private val btnPathsRetry: Button = rootView.findViewById(R.id.btnHomePathsRetry)
@@ -268,6 +257,11 @@ internal class HomeContent(
         listPaths.layoutManager = pathsLayoutManager
         listPaths.adapter = pathsAdapter
         listPaths.itemAnimator = null
+        listPaths.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (oldRight > oldLeft && right - left != oldRight - oldLeft) {
+                pathsAdapter.notifyItemRangeChanged(0, pathsAdapter.itemCount)
+            }
+        }
         setAllActionEnabled(btnRecentAll, false)
         setAllActionEnabled(btnFavoritesAll, false)
         setAllActionEnabled(btnPathsAll, false)
@@ -877,6 +871,7 @@ internal class HomeContent(
     }
 
     private inner class PathAdapter : RecyclerView.Adapter<PathHolder>() {
+        private val gap = context.resources.getDimensionPixelSize(R.dimen.space_sm)
         private var entries = emptyList<HomePathEntry>()
         private var duplicateNames = emptySet<String>()
 
@@ -886,16 +881,39 @@ internal class HomeContent(
             if (boundEpoch == currentEpoch && entries == items) return
             boundEpoch = currentEpoch
             entries = items
+            pathsLayoutManager.spanCount = if (items.size > 2) 2 else 1
             duplicateNames = items.groupingBy { it.item.directory.name }.eachCount().filterValues { it > 1 }.keys
             notifyDataSetChanged()
         }
 
         override fun getItemCount() = entries.size
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
-            PathHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_home_path, parent, false))
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PathHolder {
+            val card = LayoutInflater.from(parent.context).inflate(R.layout.item_home_path, parent, false)
+            // 按两行文字的自然高度预留空间，放大字体时单行和同名目录仍对齐。
+            val unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            card.measure(unspecified, unspecified)
+            card.minimumHeight = card.measuredHeight
+            return PathHolder(card)
+        }
 
         override fun onBindViewHolder(holder: PathHolder, position: Int) {
+            val rows = pathsLayoutManager.spanCount
+            val width = pathsLayoutManager.width
+            val params = holder.itemView.layoutParams as RecyclerView.LayoutParams
+            // 超过两列时留出 24dp 的下一列预览，少量目录铺满可用宽度。
+            val column = position / rows
+            val extra = if (itemCount > 4) gap + context.resources.getDimensionPixelSize(R.dimen.space_xl) else 0
+            val available = (width - gap - extra).coerceAtLeast(2)
+            params.width = when {
+                itemCount == 1 -> width
+                column % 2 == 0 -> (available + 1) / 2
+                else -> available / 2
+            }
+            params.marginEnd = if (column == (itemCount - 1) / rows) 0 else gap
+            params.topMargin = if (rows == 2 && position % 2 == 1) gap / 2 else 0
+            params.bottomMargin = if (rows == 2 && position % 2 == 0) gap - gap / 2 else 0
+            params.resolveLayoutDirection(pathsLayoutManager.layoutDirection)
             bindPathSlot(holder, entries[position], duplicateNames)
         }
 
@@ -922,7 +940,8 @@ internal class HomeContent(
             localLabel
         }
         holder.name.text = displayName
-        holder.meta.text = parentName ?: localLabel
+        holder.meta.text = parentName
+        holder.meta.isVisible = parentName != null
         holder.itemView.contentDescription = context.getString(R.string.home_a11y_folder_summary, displayName, metaText)
 
         val epoch = currentEpoch
