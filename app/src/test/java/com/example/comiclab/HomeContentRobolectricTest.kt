@@ -183,6 +183,47 @@ class HomeContentRobolectricTest {
     }
 
     @Test
+    fun emptyHomeShowsIllustrationAndGrantAboveLocalUntilPermissionGranted() {
+        ShadowManageExternalStorage.allowed = false
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val callbacks = RecordingCallbacks(nasEnabled = false)
+        withHomeHost(executor, callbacks) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            val image = host.rootView.findViewById<ImageView>(R.id.imgHomeFirstBook)
+            val title = host.rootView.findViewById<View>(R.id.tvHomeHeroEmptyTitle)
+            val grant = host.rootView.findViewById<TextView>(R.id.btnHomeGrantPermission)
+            val local = host.rootView.findViewById<TextView>(R.id.btnHomeHeroBrowseLocal)
+            val nas = host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseNas)
+            assertNotNull(image.drawable)
+            assertNotNull(grant.compoundDrawablesRelative[0])
+            val views = listOf(image, title, grant, local)
+            assertTrue(views.all { it.isShown })
+            assertTrue(views.zipWithNext().all { (first, second) ->
+                fun y(view: View) = IntArray(2).also { view.getLocationInWindow(it) }[1]
+                y(first) + first.height <= y(second)
+            })
+            assertEquals(View.GONE, nas.visibility)
+            grant.performClick()
+            assertEquals(1, callbacks.requestPermissionCount)
+            assertEquals(0, callbacks.browseLocalCount)
+
+            callbacks.nasEnabled = true
+            host.home.onPermissionStateChanged()
+            flushExecutorAndMain(executor)
+            assertTrue(grant.isShown && nas.isShown)
+            ShadowManageExternalStorage.allowed = true
+            host.home.onPermissionStateChanged()
+            flushExecutorAndMain(executor)
+            assertEquals(View.GONE, grant.visibility)
+            assertTrue(image.isShown && title.isShown && local.isShown && nas.isShown)
+            grant.performClick()
+            assertEquals(1, callbacks.requestPermissionCount)
+        }
+    }
+
+    @Test
     fun projectionHandlesEmptySingleMaxCapacityMixedSourcesUnlockedPrivacyAndPermissionRevoked() {
         val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
         val callbacks = RecordingCallbacks(nasEnabled = true)
@@ -207,8 +248,7 @@ class HomeContentRobolectricTest {
             host.home.requestRefresh()
             flushExecutorAndMain(executor)
             assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.btnHomeHeroBrowseNas).visibility)
-            assertEquals(context.getString(R.string.home_empty_local),
-                host.rootView.findViewById<TextView>(R.id.tvHomeHeroEmptyMessage).text.toString())
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.btnHomeGrantPermission).visibility)
             FavoritePathStore.record(context, storageRoot)
             host.home.requestRefresh()
             flushExecutorAndMain(executor)
@@ -275,7 +315,7 @@ class HomeContentRobolectricTest {
             flushExecutorAndMain(executor)
             host.layoutRoot()
 
-            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.cardHomePermission).visibility)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.btnHomeGrantPermission).visibility)
             // Missing NAS was recorded most recently after historyBooks, so Hero shows it.
             assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
 
@@ -362,11 +402,11 @@ class HomeContentRobolectricTest {
             assertFalse(callbacksMax.allFavoritesCalls.single().any { it.file == hiddenBook })
             assertFalse(callbacksMax.allPathsCalls.single().any { it.directory == hiddenDir })
 
-            // Revoke storage permission: grant card visible, local records hidden, NAS cache record remains!
+            // Revoke storage permission: grant button visible, local records hidden, NAS cache record remains!
             ShadowManageExternalStorage.allowed = false
             host.home.onPermissionStateChanged()
             flushExecutorAndMain(executor)
-            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.cardHomePermission).visibility)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.btnHomeGrantPermission).visibility)
             host.rootView.findViewById<View>(R.id.btnHomeGrantPermission).performClick()
             assertEquals(1, callbacksMax.requestPermissionCount)
 

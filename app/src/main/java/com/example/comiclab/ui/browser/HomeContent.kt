@@ -168,13 +168,11 @@ internal class HomeContent(
     private val scrollRoot: NestedScrollView = rootView.findViewById(R.id.homeContentRoot)
     private val sections: LinearLayout = rootView.findViewById(R.id.layoutHomeSections)
     private val firstBook: ImageView = rootView.findViewById(R.id.imgHomeFirstBook)
-    private val emptyMessage: TextView = rootView.findViewById(R.id.tvHomeHeroEmptyMessage)
     private val shelves = listOf<View>(
         rootView.findViewById(R.id.cardHomeRecent),
         rootView.findViewById(R.id.cardHomeFavorites),
         rootView.findViewById(R.id.cardHomePaths)
     )
-    private val cardPermission: View = rootView.findViewById(R.id.cardHomePermission)
     private val btnGrantPermission: Button = rootView.findViewById(R.id.btnHomeGrantPermission)
 
     private val layoutHeroContent: View = rootView.findViewById(R.id.layoutHomeHeroContent)
@@ -267,7 +265,7 @@ internal class HomeContent(
         setAllActionEnabled(btnPathsAll, false)
 
         btnGrantPermission.setOnClickListener {
-            if (!isOperational()) return@setOnClickListener
+            if (!isOperational() || !btnGrantPermission.isVisible || Environment.isExternalStorageManager()) return@setOnClickListener
             callbacks.onRequestStoragePermission()
         }
         btnHeroBrowseLocal.setOnClickListener {
@@ -465,7 +463,9 @@ internal class HomeContent(
         btnRecentAll.isEnabled = false
         btnFavoritesAll.isEnabled = false
         btnPathsAll.isEnabled = false
-        cardPermission.visibility = View.GONE
+        btnGrantPermission.isVisible = false
+        btnHeroBrowseLocal.isVisible = false
+        btnHeroBrowseNas.isVisible = false
 
         if (clearAnchors) {
             savedVerticalScrollY = 0
@@ -700,15 +700,15 @@ internal class HomeContent(
 
     private fun renderAllSections() {
         ensureCoverQueue()
-        cardPermission.visibility = if (hasStoragePermission) View.GONE else View.VISIBLE
+        btnGrantPermission.isVisible = !hasStoragePermission
         // Only collapse the shelves when all three reads succeeded. Keep retry actions reachable.
         val empty = listOf(historySectionData, favoriteSectionData, pathSectionData).all {
             it is SectionData.Success && it.items.isEmpty()
         }
         shelves.forEach { it.visibility = if (empty) View.GONE else View.VISIBLE }
         sections.gravity = if (empty) Gravity.CENTER_VERTICAL else Gravity.TOP
-        firstBook.visibility = if (empty && hasStoragePermission) View.VISIBLE else View.GONE
-        firstBook.setImageResource(if (firstBook.isVisible) R.drawable.home_first_book else 0)
+        firstBook.isVisible = empty
+        firstBook.setImageResource(if (empty) R.drawable.home_first_book else 0)
         renderHistorySections()
         renderFavoritesSection()
         renderPathsSection()
@@ -717,10 +717,14 @@ internal class HomeContent(
     }
 
     private fun renderHistorySections() {
-        when (val state = historySectionData) {
+        val state = historySectionData
+        val showBrowse = state is SectionData.Success && state.items.isEmpty()
+        layoutHeroEmpty.isVisible = showBrowse
+        btnHeroBrowseLocal.isVisible = showBrowse
+        btnHeroBrowseNas.isVisible = showBrowse && callbacks.isNasFeatureEnabled()
+        when (state) {
             SectionData.Failure -> {
                 clearHeroBinding()
-                layoutHeroEmpty.visibility = View.GONE
                 layoutHeroError.visibility = View.VISIBLE
 
                 recentAdapter.submitEntries(emptyList())
@@ -736,10 +740,6 @@ internal class HomeContent(
                 if (first == null) {
                     clearHeroBinding()
                     layoutHeroError.visibility = View.GONE
-                    layoutHeroEmpty.visibility = View.VISIBLE
-                    val nasEnabled = callbacks.isNasFeatureEnabled()
-                    btnHeroBrowseNas.visibility = if (nasEnabled) View.VISIBLE else View.GONE
-                    emptyMessage.setText(if (nasEnabled) R.string.home_hero_empty_message else R.string.home_empty_local)
 
                     recentAdapter.submitEntries(emptyList())
                     listRecent.visibility = View.GONE
@@ -766,7 +766,6 @@ internal class HomeContent(
 
     private fun bindHeroEntry(entry: HomeBookEntry) {
         heroEntry = entry
-        layoutHeroEmpty.visibility = View.GONE
         layoutHeroError.visibility = View.GONE
         layoutHeroContent.visibility = View.VISIBLE
 

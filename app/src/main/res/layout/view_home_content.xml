@@ -19,43 +19,6 @@
         android:orientation="vertical">
 
         <LinearLayout
-            android:id="@+id/cardHomePermission"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_file_picker_card"
-            android:elevation="@dimen/card_elevation"
-            android:orientation="vertical"
-            android:padding="14dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/tvHomePermissionMessage"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/home_permission_banner_message"
-                android:textColor="@color/comiclab_text_secondary"
-                android:textSize="@dimen/text_value" />
-
-            <Button
-                android:id="@+id/btnHomeGrantPermission"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_preview_action_button"
-                android:minHeight="48dp"
-                android:paddingStart="14dp"
-                android:paddingTop="6dp"
-                android:paddingEnd="14dp"
-                android:paddingBottom="6dp"
-                android:stateListAnimator="@null"
-                android:text="@string/home_action_grant_storage"
-                android:textAllCaps="false"
-                android:textColor="@color/comiclab_text_on_accent"
-                android:textSize="@dimen/text_caption" />
-        </LinearLayout>
-
-        <LinearLayout
             android:id="@+id/cardHomeHero"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -203,59 +166,46 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="16dp"
+                    android:layout_marginBottom="12dp"
                     android:gravity="center"
                     android:text="@string/home_hero_empty_title"
                     android:textColor="@color/comiclab_text_primary"
                     android:textSize="28sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvHomeHeroEmptyMessage"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center"
-                    android:text="@string/home_hero_empty_message"
-                    android:textColor="@color/comiclab_text_secondary"
-                    android:textSize="15sp" />
-
-                <androidx.appcompat.widget.AppCompatButton
-                    android:id="@+id/btnHomeHeroBrowseLocal"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="24dp"
-                    android:background="@drawable/bg_home_button"
-                    android:drawableStart="@drawable/ic_lucide_folder"
-                    android:drawablePadding="12dp"
-                    android:drawableTint="@color/white"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="54dp"
-                    android:paddingVertical="10dp"
-                    android:stateListAnimator="@null"
-                    android:text="@string/home_action_browse_local"
-                    android:textAllCaps="false"
-                    android:textColor="@color/white"
-                    android:textSize="17sp"
-                    android:textStyle="bold" />
-
-                <androidx.appcompat.widget.AppCompatButton
-                    android:id="@+id/btnHomeHeroBrowseNas"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:background="@drawable/bg_bottom_sheet_action_item"
-                    android:drawableStart="@drawable/ic_nas_server"
-                    android:drawablePadding="8dp"
-                    android:drawableTint="@color/home_blue"
-                    android:minHeight="48dp"
-                    android:paddingHorizontal="20dp"
-                    android:stateListAnimator="@null"
-                    android:text="@string/home_action_browse_nas"
-                    android:textAllCaps="false"
-                    android:textColor="@color/home_blue"
-                    android:textSize="16sp"
-                    android:visibility="gone" />
             </LinearLayout>
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnHomeGrantPermission"
+                style="@style/Widget.ComicLab.HomeAction"
+                android:drawableStart="@drawable/ic_home_grant_storage"
+                android:paddingHorizontal="37dp"
+                android:text="@string/home_action_grant_storage" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnHomeHeroBrowseLocal"
+                style="@style/Widget.ComicLab.HomeAction"
+                android:drawableStart="@drawable/ic_lucide_folder"
+                android:paddingHorizontal="54dp"
+                android:text="@string/home_action_browse_local" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnHomeHeroBrowseNas"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_bottom_sheet_action_item"
+                android:drawableStart="@drawable/ic_nas_server"
+                android:drawablePadding="8dp"
+                android:drawableTint="@color/home_blue"
+                android:minHeight="48dp"
+                android:paddingHorizontal="20dp"
+                android:stateListAnimator="@null"
+                android:text="@string/home_action_browse_nas"
+                android:textAllCaps="false"
+                android:textColor="@color/home_blue"
+                android:textSize="16sp"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/layoutHomeHeroError"
