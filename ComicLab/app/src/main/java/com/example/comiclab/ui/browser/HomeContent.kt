@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.SharedPreferences
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.graphics.drawable.GradientDrawable
 import android.os.Environment
 import android.os.Handler
@@ -128,7 +129,12 @@ internal class HomeContent(
         val historyData: SectionData<HistoryProjection>,
         val favoriteData: SectionData<FavoriteProjection>,
         val pathData: SectionData<HomePathEntry>
-    )
+    ) {
+        // 读取失败时保留对应的重试入口。
+        val isEmpty = listOf(historyData, favoriteData, pathData).all {
+            it is SectionData.Success && it.items.isEmpty()
+        }
+    }
 
     private data class HistoryProjection(
         val item: ReadingHistoryStore.Item,
@@ -168,6 +174,7 @@ internal class HomeContent(
     private val scrollRoot: NestedScrollView = rootView.findViewById(R.id.homeContentRoot)
     private val sections: LinearLayout = rootView.findViewById(R.id.layoutHomeSections)
     private val firstBook: ImageView = rootView.findViewById(R.id.imgHomeFirstBook)
+    private var illustration: Bitmap? = null
     private val shelves = listOf<View>(
         rootView.findViewById(R.id.cardHomeRecent),
         rootView.findViewById(R.id.cardHomeFavorites),
@@ -440,6 +447,9 @@ internal class HomeContent(
         pathSectionData = SectionData.Success(emptyList())
 
         clearHeroBinding()
+        illustration = null
+        firstBook.setImageDrawable(null)
+        firstBook.isVisible = false
         shelves.forEach { it.visibility = if (keepShelves && it.isVisible) View.INVISIBLE else View.GONE }
         layoutHeroEmpty.visibility = View.GONE
         layoutHeroError.visibility = View.GONE
@@ -489,6 +499,9 @@ internal class HomeContent(
         val snapshot = RunningSnapshot(generation = generation)
         runningSnapshot = snapshot
         val cancelFlag = snapshot.cancelled
+        val emptyWidth = firstBook.maxWidth
+        val heroWidth = (rootView.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels) / 2
+        val cachedIllustration = illustration
         try {
             snapshot.future = snapshotExecutor.submit {
                 val result = try {
@@ -503,8 +516,18 @@ internal class HomeContent(
                     )
                 }
                 if (cancelFlag.get()) return@submit
+                val hero = (result.historyData as? SectionData.Success)?.items?.firstOrNull()?.entry
+                val width = when {
+                    result.isEmpty -> emptyWidth
+                    hero != null && ReaderFileDetector.isEbook(hero.file) -> heroWidth
+                    else -> 0
+                }
+                val bitmap = if (width > 0) {
+                    cachedIllustration?.takeIf { it.width == width } ?: decodeIllustration(width)
+                } else null
+                if (cancelFlag.get()) return@submit
                 mainHandler.post {
-                    onSnapshotLoaded(snapshot, result)
+                    onSnapshotLoaded(snapshot, result, bitmap)
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -514,7 +537,14 @@ internal class HomeContent(
         }
     }
 
-    private fun onSnapshotLoaded(snapshot: RunningSnapshot, result: SnapshotResult) {
+    private fun decodeIllustration(width: Int): Bitmap? = runCatching {
+        val source = ImageDecoder.createSource(appContext.resources, R.drawable.home_first_book)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            if (info.size.width > width) decoder.setTargetSize(width, width)
+        }
+    }.getOrNull()
+
+    private fun onSnapshotLoaded(snapshot: RunningSnapshot, result: SnapshotResult, bitmap: Bitmap?) {
         if (runningSnapshot !== snapshot) return
         runningSnapshot = null
         val shouldRefetch = pendingRefresh
@@ -539,7 +569,8 @@ internal class HomeContent(
             historySectionData = result.historyData
             favoriteSectionData = result.favoriteData
             pathSectionData = result.pathData
-            renderAllSections()
+            illustration = bitmap
+            renderAllSections(result.isEmpty)
         }
 
         if (shouldRefetch && !destroyed && isShowing && callbacks.isActive() && runningSnapshot == null) {
@@ -703,17 +734,13 @@ internal class HomeContent(
         return if (withoutExt.isNotBlank()) withoutExt else file.name
     }
 
-    private fun renderAllSections() {
+    private fun renderAllSections(empty: Boolean) {
         ensureCoverQueue()
         btnGrantPermission.isVisible = !hasStoragePermission
-        // Only collapse the shelves when all three reads succeeded. Keep retry actions reachable.
-        val empty = listOf(historySectionData, favoriteSectionData, pathSectionData).all {
-            it is SectionData.Success && it.items.isEmpty()
-        }
         shelves.forEach { it.visibility = if (empty) View.GONE else View.VISIBLE }
         sections.gravity = if (empty) Gravity.CENTER_VERTICAL else Gravity.TOP
-        firstBook.isVisible = empty
-        firstBook.setImageResource(if (empty) R.drawable.home_first_book else 0)
+        firstBook.isVisible = empty && illustration != null
+        if (firstBook.isVisible) firstBook.setImageBitmap(illustration) else firstBook.setImageDrawable(null)
         renderHistorySections()
         renderFavoritesSection()
         renderPathsSection()
@@ -1223,7 +1250,7 @@ internal class HomeContent(
             if (ebookCover == null) {
                 imageView.imageTintList = null
                 imageView.scaleType = ImageView.ScaleType.FIT_CENTER
-                imageView.setImageResource(R.drawable.home_first_book)
+                illustration?.let { imageView.setImageBitmap(it) }
             } else {
                 ebookCover.visibility = View.VISIBLE
                 ebookCover.text = entry.title
@@ -1244,12 +1271,22 @@ internal class HomeContent(
         val bindingKey = "$bindingPrefix|$versionKey"
         imageView.tag = bindingKey
 
+        fun isCurrentBinding() = isOperational() && generation == displayGeneration &&
+            epoch == PrivacySessionManager.sessionEpoch && imageView.tag == bindingKey
+
+        fun invalidateCover() {
+            if (!isCurrentBinding()) return
+            imageView.tag = null
+            setCoverPlaceholder(imageView)
+            mainHandler.removeCallbacks(scheduledRefresh)
+            mainHandler.post(scheduledRefresh)
+        }
+
         val cachedCover = coverCache.get(coverKey)
         val cachedPages = pageCounts.get(versionKey)
         if (cachedCover != null) {
             if (!isEntryActionValid(entry, generation, epoch)) {
-                imageView.tag = null
-                setCoverPlaceholder(imageView)
+                invalidateCover()
                 return
             }
             showCover(imageView, cachedCover)
@@ -1269,11 +1306,18 @@ internal class HomeContent(
             key = bindingKey,
             onRejected = { loadingCoverKeys.remove(bindingKey) }
         ) { isActive ->
+            fun verifyTarget(): Boolean {
+                if (destroyed || !isShowing || !isActive()) return false
+                if (PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)) return true
+                mainHandler.post { invalidateCover() }
+                return false
+            }
+
             var cover = coverCache.get(coverKey)
             var totalPages = pageCounts.get(versionKey)
             val needsScan = totalPages == null || (cover == null && coverKey !in failedCovers)
             if (needsScan) {
-                if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)) {
+                if (!verifyTarget()) {
                     loadingCoverKeys.remove(bindingKey)
                     return@executeCancellable
                 }
@@ -1289,9 +1333,7 @@ internal class HomeContent(
                         ComicArchive.decodeImage(entry.file, entryName, maxSize, appContext.cacheDir)
                     }.getOrNull()
                 }
-                if (destroyed || !isShowing || !isActive() ||
-                    !PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)
-                ) {
+                if (!verifyTarget()) {
                     loadingCoverKeys.remove(bindingKey)
                     return@executeCancellable
                 }
@@ -1311,13 +1353,9 @@ internal class HomeContent(
             val resolvedCover = cover
             val resolvedCount = totalPages ?: 0
             mainHandler.post {
-                if (destroyed || !isShowing || !callbacks.isActive()) return@post
-                if (generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch) return@post
-                if (imageView.tag != bindingKey) return@post
+                if (!isCurrentBinding()) return@post
                 if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, entry.target)) {
-                    imageView.tag = null
-                    setCoverPlaceholder(imageView)
-                    requestRefresh()
+                    invalidateCover()
                     return@post
                 }
                 if (resolvedCover != null) {

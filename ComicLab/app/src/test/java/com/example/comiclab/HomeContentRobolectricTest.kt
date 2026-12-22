@@ -15,6 +15,7 @@ import android.widget.TextView
 import androidx.core.widget.NestedScrollView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.example.comiclab.core.concurrent.BoundedKeyedTaskQueue
 import com.example.comiclab.core.nas.NasCachedArchiveStore
 import com.example.comiclab.core.nas.NasDirectoryEntry
 import com.example.comiclab.core.nas.NasShareArchiveDownloader
@@ -62,6 +63,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowEnvironment
 import org.robolectric.shadows.ShadowToast
 
@@ -178,6 +180,65 @@ class HomeContentRobolectricTest {
                 assertFalse(spyExecutor.shutdownCalled.get())
             } finally {
                 home2.destroy()
+            }
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun illustrationIsSizedForDisplayAndReleasedWhenHidden() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        withHomeHost(executor) { host ->
+            val empty = host.rootView.findViewById<ImageView>(R.id.imgHomeFirstBook)
+            val hero = host.rootView.findViewById<ImageView>(R.id.imgHomeHeroCover)
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            val illustration = (empty.drawable as BitmapDrawable).bitmap
+            assertEquals(empty.maxWidth, illustration.width)
+            assertEquals(illustration.width, illustration.height)
+            host.home.onHide()
+            assertNull(empty.drawable)
+            assertEquals(View.GONE, empty.visibility)
+
+            ReadingHistoryStore.record(context, File(storageRoot, "hero.txt").apply { writeText("text") })
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            val cover = (hero.drawable as BitmapDrawable).bitmap
+            assertTrue(cover.width in 1..empty.maxWidth)
+            assertNull(empty.drawable)
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            assertTrue(cover === (hero.drawable as BitmapDrawable).bitmap)
+            host.home.onStop()
+            assertFalse(cover === (hero.drawable as? BitmapDrawable)?.bitmap)
+        }
+    }
+
+    @Test
+    fun bookDeletedWhileCoverIsQueuedRefreshesHomeWithoutUserAction() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val book = validComicFile(storageRoot, "removed.cbz", 1)
+        ReadingHistoryStore.record(context, book)
+        withHomeHost(executor) { host ->
+            val queue = BoundedKeyedTaskQueue(1)
+            ReflectionHelpers.setField(host.home, "coverTasks", queue)
+            val release = CountDownLatch(1)
+            val drained = CountDownLatch(1)
+            queue.execute("hold") { release.await(5, TimeUnit.SECONDS) }
+            try {
+                host.home.onShow()
+                flushExecutorAndMain(executor)
+                val title = host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle)
+                assertEquals("removed", title.text.toString())
+                assertTrue(book.delete())
+                queue.execute("drain") { drained.countDown() }
+                release.countDown()
+                assertTrue(drained.await(5, TimeUnit.SECONDS))
+                flushExecutorAndMain(executor)
+                assertEquals("", title.text.toString())
+                assertTrue(host.rootView.findViewById<View>(R.id.layoutHomeHeroEmpty).isShown)
+            } finally {
+                release.countDown()
             }
         }
     }

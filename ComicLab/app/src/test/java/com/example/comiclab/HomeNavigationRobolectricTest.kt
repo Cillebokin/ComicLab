@@ -276,11 +276,13 @@ class HomeNavigationRobolectricTest {
         Robolectric.buildActivity(MainActivity::class.java).setup(saved).use { controller ->
             val activity = controller.get()
             val dock = activity.findViewById<View>(R.id.sourceSwitchDock)
+            val files = activity.findViewById<ListView>(R.id.listFiles)
             val home = activity.findViewById<View>(R.id.btnSourceHome)
             val local = activity.findViewById<View>(R.id.btnSourceLocal)
             val nas = activity.findViewById<View>(R.id.btnSourceNas)
             assertTrue(local.isSelected)
             assertEquals(View.GONE, dock.visibility)
+            assertEquals(0, files.paddingBottom)
             assertEquals(View.GONE, home.visibility)
             home.performClick()
             assertTrue(local.isSelected)
@@ -289,6 +291,7 @@ class HomeNavigationRobolectricTest {
             NasShareStore.setNasEnabled(app, true)
             controller.pause().resume()
             assertEquals(View.VISIBLE, dock.visibility)
+            assertEquals(dock.layoutParams.height, files.paddingBottom)
             assertEquals(View.VISIBLE, nas.visibility)
             assertEquals(View.GONE, home.visibility)
             shadowOf(Looper.getMainLooper()).idle()
@@ -299,9 +302,11 @@ class HomeNavigationRobolectricTest {
             controller.pause().resume()
             assertTrue(local.isSelected)
             assertEquals(View.GONE, dock.visibility)
+            assertEquals(0, files.paddingBottom)
 
             AppSettings.setHomeEnabled(app, true)
             controller.pause().resume()
+            assertEquals(dock.layoutParams.height, files.paddingBottom)
             assertEquals(View.VISIBLE, home.visibility)
             assertTrue(local.isSelected)
             home.performClick()
@@ -311,6 +316,7 @@ class HomeNavigationRobolectricTest {
             controller.pause().resume()
             assertTrue(local.isSelected)
             assertEquals(View.GONE, dock.visibility)
+            assertEquals(0, files.paddingBottom)
             assertEquals(View.GONE, activity.findViewById<View>(R.id.homeContentRoot).visibility)
         }
     }

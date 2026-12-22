@@ -52,6 +52,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.doOnPreDraw
 import androidx.core.view.isVisible
+import androidx.core.view.updatePadding
 import com.example.comiclab.core.settings.ComicLabProgressFileVersion
 import com.example.comiclab.core.store.FavoriteComicStore
 import com.example.comiclab.core.store.FavoritePathStore
@@ -2741,6 +2742,7 @@ class MainActivity : AppCompatActivity() {
         sourceHomeButton.isVisible = homeEnabled
         sourceNasButton.isVisible = nasEnabled
         sourceSwitchDock.isVisible = homeEnabled || nasEnabled
+        listView.updatePadding(bottom = if (sourceSwitchDock.isVisible) sourceSwitchDock.layoutParams.height else 0)
     }
 
     private fun refreshSourceAvailability() {

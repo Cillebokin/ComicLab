@@ -334,7 +334,6 @@
                 android:divider="@drawable/divider_file_picker_item"
                 android:dividerHeight="1dp"
                 android:listSelector="@android:color/transparent"
-                android:paddingBottom="64dp"
                 android:saveEnabled="false" />
             <TextView
                 android:id="@+id/tvPrivacyPullHint"

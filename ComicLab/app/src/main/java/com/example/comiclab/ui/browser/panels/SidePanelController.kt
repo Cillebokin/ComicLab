@@ -132,11 +132,10 @@ internal fun bindOrdinaryPanelProgressBar(
     }
 
     if (NasCachedArchiveStore.isCacheFile(context, file)) {
-        val hideUnalignedNasProgress = runCatching {
-            !ReaderProgressStore.hasSavedReadingProgress(context, file) &&
-                NasCachedArchiveStore.expectedProgressTimestamp(context, file) != null
-        }.getOrDefault(true)
-        if (hideUnalignedNasProgress) return
+        val hasExactSaved = runCatching {
+            ReaderProgressStore.hasSavedReadingProgress(context, file)
+        }.getOrDefault(false)
+        if (!hasExactSaved) return
     }
 
     val total = runCatching { ReaderProgressStore.savedTotalPageCount(context, file) }.getOrNull()

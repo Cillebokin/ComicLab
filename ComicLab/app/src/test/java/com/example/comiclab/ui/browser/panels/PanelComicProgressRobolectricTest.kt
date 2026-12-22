@@ -1,5 +1,7 @@
 package com.example.comiclab.ui.browser.panels
 
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.widget.ProgressBar
 import com.example.comiclab.core.store.EbookProgressStore
 import com.example.comiclab.core.store.FavoriteComicStore
@@ -342,6 +344,43 @@ class PanelComicProgressRobolectricTest {
             cacheRoot.deleteRecursively()
             storageRoot.deleteRecursively()
             com.example.comiclab.ShadowManageExternalStorage.allowed = true
+        }
+    }
+
+    @Test
+    fun nasProgressUsesOnlyExactVersionWithoutScanningAllPreferences() {
+        val app = RuntimeEnvironment.getApplication()
+        var scans = 0
+        val context = object : ContextWrapper(app) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val prefs = super.getSharedPreferences(name, mode)
+                if (name != "reader_prefs") return prefs
+                return object : SharedPreferences by prefs {
+                    override fun getAll(): MutableMap<String, *> {
+                        scans++
+                        return prefs.all
+                    }
+                }
+            }
+        }
+        val root = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheDirectory(app.cacheDir)
+        val share = com.example.comiclab.core.nas.NasShareProfile("s1", "NAS", "10.0.0.1", "comics", "u", false)
+        val entry = com.example.comiclab.core.nas.NasDirectoryEntry("book.cbz", "book.cbz", false, 1L, 1_700_000_000_000L)
+        val file = com.example.comiclab.core.nas.NasShareArchiveDownloader.cacheFile(root, share, entry)
+        file.parentFile!!.mkdirs()
+        file.writeBytes(byteArrayOf(1))
+        try {
+            val bar = ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal)
+            ReaderProgressStore.prepareSave(app, file, 2, 0, totalCount = 5).commit()
+            bindOrdinaryPanelProgressBar(context, file, bar, 5, true)
+            assertEquals(3, bar.progress)
+            assertTrue(file.setLastModified(file.lastModified() + 5000))
+            bindOrdinaryPanelProgressBar(context, file, bar, 5, true)
+            assertEquals(android.view.View.GONE, bar.visibility)
+            assertEquals(0, scans)
+        } finally {
+            ReaderProgressStore.clearSavedReadingProgress(app, file)
+            file.delete()
         }
     }
 
