@@ -1,12 +1,7 @@
+# Android / Gradle / IDE
 *.iml
 *.dm
-.gradle
 local.properties
-.externalNativeBuild
-.cxx
-local.properties
-
-.*/
 .idea/
 .kotlin/
 .gradle/
@@ -14,17 +9,28 @@ local.properties
 .cxx/
 captures/
 build/
-**/build/
 
+# Android packages, signing keys & profiling dumps
+*.apk
+*.aab
+*.ap_
+*.jks
+*.keystore
+*.hprof
+
+# Local tools & repo-root scratch/docs
 .agents/
 .codex/
+.codex-tmp/
 .serena/
-Temp/
-docs/
+/Temp/
+/docs/
 
-*.apk
-.DS_Store
-
+# Python & OS
 __pycache__/
 *.py[cod]
+.DS_Store
+Thumbs.db
+
+# Large local validation packages
 /validation/translation-model-package-*/

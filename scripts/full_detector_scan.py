@@ -91,19 +91,19 @@ def digest(path):
 def configuration(root, workspace):
     paths = [
         'scripts/full_detector_scan.py',
-        'app/src/main/java/li/joye/yakuyomi/engine/LightTextDetector.kt',
-        'app/src/main/java/li/joye/yakuyomi/engine/Detector.kt',
-        'app/src/main/java/li/joye/yakuyomi/engine/DetectorConfig.kt',
-        'app/src/main/java/li/joye/yakuyomi/engine/ImageOps.kt',
-        'app/src/main/java/li/joye/yakuyomi/engine/Geometry.kt',
-        'app/src/main/java/li/joye/yakuyomi/engine/NcnnBackend.kt',
-        'app/src/main/cpp/translation.cpp',
-        'app/src/main/assets/translation/models.json',
-        'app/src/androidTest/java/com/example/comiclab/FullDetectorScanDeviceTest.kt',
-        'app/build/outputs/apk/debug/app-debug.apk',
-        'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk',
-        'app/build/translation-validation/models/dbnet_detect.ncnn.param',
-        'app/build/translation-validation/models/dbnet_detect.ncnn.bin',
+        'ComicLab/app/src/main/java/li/joye/yakuyomi/engine/LightTextDetector.kt',
+        'ComicLab/app/src/main/java/li/joye/yakuyomi/engine/Detector.kt',
+        'ComicLab/app/src/main/java/li/joye/yakuyomi/engine/DetectorConfig.kt',
+        'ComicLab/app/src/main/java/li/joye/yakuyomi/engine/ImageOps.kt',
+        'ComicLab/app/src/main/java/li/joye/yakuyomi/engine/Geometry.kt',
+        'ComicLab/app/src/main/java/li/joye/yakuyomi/engine/NcnnBackend.kt',
+        'ComicLab/app/src/main/cpp/translation.cpp',
+        'ComicLab/app/src/main/assets/translation/models.json',
+        'ComicLab/app/src/androidTest/java/com/example/comiclab/FullDetectorScanDeviceTest.kt',
+        'ComicLab/app/build/outputs/apk/debug/app-debug.apk',
+        'ComicLab/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk',
+        'ComicLab/app/build/translation-validation/models/dbnet_detect.ncnn.param',
+        'ComicLab/app/build/translation-validation/models/dbnet_detect.ncnn.bin',
     ]
     return {'root': str(root), 'appId': APP_ID, 'files': {p: digest(workspace / p) for p in paths}, 'format': 1}
 
@@ -220,7 +220,7 @@ def main(argv=None):
         # Verify the model actually loaded by the isolated Android app, not only the local copy.
         for name in ('dbnet_detect.ncnn.param', 'dbnet_detect.ncnn.bin'):
             remote = adb(args.serial, 'shell', 'run-as', APP_ID, 'sha256sum', f'{PRIVATE_DIR}/{name}').stdout.decode().split()[0]
-            local = config['files'][f'app/build/translation-validation/models/{name}']
+            local = config['files'][f'ComicLab/app/build/translation-validation/models/{name}']
             if remote.lower() != local.lower():
                 raise RuntimeError(f'Android model checksum differs: {name}')
         adb(args.serial, 'shell', 'mkdir', '-p', DEVICE_DIR)

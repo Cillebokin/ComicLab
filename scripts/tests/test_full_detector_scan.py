@@ -44,7 +44,7 @@ class FullDetectorScanTest(unittest.TestCase):
             self.assertEqual([(1, 'e1')], db.execute('SELECT image_id,result FROM error_history').fetchall())
 
     def test_snapshot_resumes_without_reset_and_rejects_changed_configuration(self):
-        workspace_build = (Path(__file__).resolve().parents[2] / 'app' / 'build').resolve()
+        workspace_build = (Path(__file__).resolve().parents[2] / 'ComicLab' / 'app' / 'build').resolve()
         workspace_build.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=workspace_build) as temporary:
             root = Path(temporary).resolve()
@@ -64,7 +64,7 @@ class FullDetectorScanTest(unittest.TestCase):
                     initialize(db, root, {'root': str(root), 'format': 2})
 
     def test_worker_lock_prevents_duplicate_worker_and_can_be_reacquired(self):
-        workspace_build = (Path(__file__).resolve().parents[2] / 'app' / 'build').resolve()
+        workspace_build = (Path(__file__).resolve().parents[2] / 'ComicLab' / 'app' / 'build').resolve()
         with tempfile.TemporaryDirectory(dir=workspace_build) as temporary:
             root = Path(temporary).resolve()
             self.assertTrue(root.is_relative_to(workspace_build))
