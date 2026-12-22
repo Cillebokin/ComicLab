@@ -52,6 +52,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -248,22 +249,79 @@ class HomeContentRobolectricTest {
         ReadingHistoryStore.record(context, File(storageRoot, "story.txt").apply { writeText("one") })
         val original = RuntimeEnvironment.getFontScale()
         try {
-            for (scale in listOf(1.5f, 2f)) {
+            for (scale in listOf(0.85f, 1f, 1.3f, 1.5f, 1.8f, 2f)) {
                 RuntimeEnvironment.setFontScale(scale)
                 withHomeHost(executor) { host ->
                     host.home.onShow()
                     flushExecutorAndMain(executor)
                     val button = host.rootView.findViewById<Button>(R.id.btnHomeHeroContinue)
-                    host.layoutRoot(960, 2400)
-                    assertTrue(button.isShown)
-                    assertEquals(1, button.lineCount)
-                    assertEquals(0, button.layout.getEllipsisCount(0))
-                    assertTrue(button.paint.measureText(button.text.toString()) <=
-                        button.width - button.compoundPaddingLeft - button.compoundPaddingRight)
+                    val arrow = button.compoundDrawablesRelative[2]
+                    assertNotNull(arrow)
+                    for (width in listOf(320, 260, 240, 280, 300, 360, 390, 420)) {
+                        host.rootView.layoutParams = host.rootView.layoutParams.apply { this.width = width * 3 }
+                        shadowOf(Looper.getMainLooper()).idleFor(128, TimeUnit.MILLISECONDS)
+                        val case = "${button.text} ${width}dp fontScale=$scale"
+                        assertEquals(case, width * 3, host.rootView.width)
+                        assertTrue(case, button.isShown)
+                        assertEquals(case, 1, button.lineCount)
+                        assertEquals(case, 0, button.layout.getEllipsisCount(0))
+                        assertTrue(case, button.paint.measureText(button.text.toString()) <=
+                            button.width - button.compoundPaddingLeft - button.compoundPaddingRight)
+                        if (width >= 280) assertSame(case, arrow, button.compoundDrawablesRelative[2])
+                    }
                 }
             }
         } finally {
             RuntimeEnvironment.setFontScale(original)
+        }
+    }
+
+    @Test
+    fun recentAndFavoriteShareOneCoverBeforeMainThreadDelivery() = checkSharedCover(recycleRecent = false)
+
+    @Test
+    fun recyclingRecentDoesNotCancelQueuedFavoriteCover() = checkSharedCover(recycleRecent = true)
+
+    private fun checkSharedCover(recycleRecent: Boolean) {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val book = validComicFile(storageRoot, "shared.cbz", 1)
+        ReadingHistoryStore.record(context, book)
+        ReadingHistoryStore.record(context, File(storageRoot, "hero.txt").apply { writeText("one") })
+        FavoriteComicStore.record(context, book)
+        withHomeHost(executor) { host ->
+            val queue = BoundedKeyedTaskQueue(1)
+            ReflectionHelpers.setField(host.home, "coverTasks", queue)
+            val release = CountDownLatch(1)
+            val drained = CountDownLatch(1)
+            queue.execute("hold") { release.await(5, TimeUnit.SECONDS) }
+            try {
+                host.home.onShow()
+                flushExecutorAndMain(executor)
+                host.layoutRoot()
+                fun cover(id: Int) = host.rootView.findViewById<RecyclerView>(id)
+                    .getChildAt(0).findViewById<ImageView>(R.id.imgHomeBookCover)
+                val recent = cover(R.id.listHomeRecent)
+                val favorite = cover(R.id.listHomeFavorites)
+                assertNotNull(recent.tag)
+                assertNotNull(favorite.tag)
+                if (recycleRecent) host.rootView.findViewById<RecyclerView>(R.id.listHomeRecent).adapter = null
+                queue.execute("drain") { drained.countDown() }
+                release.countDown()
+                assertTrue(drained.await(5, TimeUnit.SECONDS))
+                shadowOf(Looper.getMainLooper()).idle()
+                val cache = ReflectionHelpers.getField<android.util.LruCache<*, *>>(host.home, "coverCache")
+                assertEquals(1, cache.putCount())
+                val bitmap = (favorite.drawable as BitmapDrawable).bitmap
+                assertSame(cache.snapshot().values.single(), bitmap)
+                if (recycleRecent) {
+                    assertNull(recent.tag)
+                    assertNotSame(bitmap, (recent.drawable as? BitmapDrawable)?.bitmap)
+                } else {
+                    assertSame(bitmap, (recent.drawable as BitmapDrawable).bitmap)
+                }
+            } finally {
+                release.countDown()
+            }
         }
     }
 
@@ -296,6 +354,7 @@ class HomeContentRobolectricTest {
                 assertEquals(0, ReflectionHelpers.getField<android.util.LruCache<*, *>>(host.home, "coverCache").size())
                 assertEquals(0, ReflectionHelpers.getField<android.util.LruCache<*, *>>(host.home, "pageCounts").size())
                 assertTrue(ReflectionHelpers.getField<Set<*>>(host.home, "failedCovers").isEmpty())
+                assertTrue(ReflectionHelpers.getField<Map<*, *>>(host.home, "pendingCovers").isEmpty())
             } finally {
                 release.countDown()
             }

@@ -5,6 +5,7 @@ import android.content.res.ColorStateList
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.os.Environment
 import android.os.Handler
@@ -50,7 +51,6 @@ import com.example.comiclab.ui.common.RoundedPopupMenu
 import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import com.example.comiclab.ui.privacy.PrivacySessionManager
 import java.io.File
-import java.util.Collections
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
@@ -168,8 +168,9 @@ internal class HomeContent(
         }
     }
     private val pageCounts = object : LruCache<String, Int>(COVER_CACHE_SIZE) {}
-    private val failedCovers = Collections.synchronizedSet(mutableSetOf<String>())
-    private val loadingCoverKeys = Collections.synchronizedSet(mutableSetOf<String>())
+    private val failedCovers = mutableSetOf<String>()
+    // 仅主线程维护。同一封面只解码一次，直到结果交付前都可加入或撤销绑定。
+    private val pendingCovers = mutableMapOf<String, MutableMap<ImageView, (Bitmap?, Int?) -> Unit>>()
     private var coverTasks: BoundedKeyedTaskQueue? = null
 
     private val scrollRoot: NestedScrollView = rootView.findViewById(R.id.homeContentRoot)
@@ -262,6 +263,17 @@ internal class HomeContent(
             btnHeroContinue.setAutoSizeTextTypeUniformWithConfiguration(
                 minPx, btnHeroContinue.autoSizeMaxTextSize, 1, TypedValue.COMPLEX_UNIT_PX
             )
+        }
+        // 按父容器可用宽度判断，避免按钮自身宽度随箭头显隐反复变化。
+        with(btnHeroContinue) {
+            val arrow = compoundDrawablesRelative[2]
+            val minPaint = Paint(paint).apply { textSize = autoSizeMinTextSize.toFloat() }
+            val widthWithArrow = minPaint.measureText(text.toString()) + paddingStart + paddingEnd +
+                compoundDrawablePadding + (arrow?.intrinsicWidth ?: 0)
+            (parent as View).addOnLayoutChangeListener { row, _, _, _, _, _, _, _, _ ->
+                val end = if (row.width - row.paddingLeft - row.paddingRight >= widthWithArrow) arrow else null
+                if (compoundDrawablesRelative[2] !== end) setCompoundDrawablesRelative(null, null, end, null)
+            }
         }
         listRecent.layoutManager = recentLayoutManager
         listRecent.adapter = recentAdapter
@@ -419,7 +431,7 @@ internal class HomeContent(
         dismissContextMenu()
         coverTasks?.close()
         coverTasks = null
-        loadingCoverKeys.clear()
+        pendingCovers.clear()
         coverCache.evictAll()
         pageCounts.evictAll()
         failedCovers.clear()
@@ -832,7 +844,6 @@ internal class HomeContent(
         applyHeroProgressAndAccessibility(entry)
         bindCoverImage(
             imageView = imgHeroCover,
-            bindingPrefix = "HERO",
             entry = entry,
             generation = generation,
             epoch = epoch,
@@ -1203,8 +1214,12 @@ internal class HomeContent(
         val previousKey = imageView.tag as? String
         if (previousKey != null) {
             imageView.tag = null
-            coverTasks?.cancelQueued(previousKey)
-            loadingCoverKeys.remove(previousKey)
+            pendingCovers[previousKey]?.let { bindings ->
+                bindings.remove(imageView)
+                if (bindings.isEmpty() && coverTasks?.cancelQueued(previousKey) == true) {
+                    pendingCovers.remove(previousKey)
+                }
+            }
         }
         setCoverPlaceholder(imageView)
     }
@@ -1244,7 +1259,6 @@ internal class HomeContent(
 
     private fun bindCoverImage(
         imageView: ImageView,
-        bindingPrefix: String,
         entry: HomeBookEntry,
         generation: Int,
         epoch: Long,
@@ -1279,11 +1293,11 @@ internal class HomeContent(
         val versionKey = entry.versionKey
         val maxSize = if (imageView === imgHeroCover) HERO_COVER_MAX_SIZE else HOME_COVER_MAX_SIZE
         val coverKey = "$maxSize|$versionKey"
-        val bindingKey = "$bindingPrefix|$versionKey"
-        imageView.tag = bindingKey
+        val requestKey = "$generation|$epoch|$coverKey"
+        imageView.tag = requestKey
 
         fun isCurrentBinding() = isOperational() && generation == displayGeneration &&
-            epoch == PrivacySessionManager.sessionEpoch && imageView.tag == bindingKey
+            epoch == PrivacySessionManager.sessionEpoch && imageView.tag == requestKey
 
         fun invalidateCover() {
             if (!isCurrentBinding()) return
@@ -1310,71 +1324,58 @@ internal class HomeContent(
             return
         }
 
-        if (!loadingCoverKeys.add(bindingKey)) return
-
-        val queue = ensureCoverQueue()
-        queue.executeCancellable(
-            key = bindingKey,
-            onRejected = { loadingCoverKeys.remove(bindingKey) }
+        val deliver: (Bitmap?, Int?) -> Unit = { cover, count ->
+            if (count == null) {
+                invalidateCover()
+            } else if (isCurrentBinding()) {
+                if (cover != null) showCover(imageView, cover) else setCoverPlaceholder(imageView)
+                onDecodedPageCount(count, cover != null)
+            }
+        }
+        pendingCovers[requestKey]?.let {
+            it[imageView] = deliver
+            return
+        }
+        val bindings = mutableMapOf(imageView to deliver)
+        pendingCovers[requestKey] = bindings
+        ensureCoverQueue().executeCancellable(
+            key = requestKey,
+            onRejected = { pendingCovers.remove(requestKey) }
         ) { isActive ->
-            fun verifyTarget(): Boolean {
-                if (destroyed || !isShowing || !isActive()) return false
-                if (PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)) return true
-                mainHandler.post { invalidateCover() }
-                return false
-            }
-
-            var cover = coverCache.get(coverKey)
-            var totalPages = pageCounts.get(versionKey)
-            val needsScan = totalPages == null || (cover == null && coverKey !in failedCovers)
-            if (needsScan) {
-                if (!verifyTarget()) {
-                    loadingCoverKeys.remove(bindingKey)
-                    return@executeCancellable
-                }
-                val entries = runCatching { ComicArchive.imageEntries(entry.file) }.getOrDefault(emptyList())
-                if (destroyed || !isShowing || !isActive()) {
-                    loadingCoverKeys.remove(bindingKey)
-                    return@executeCancellable
-                }
-                totalPages = entries.size
-                val firstEntry = entries.firstOrNull()
-                cover = firstEntry?.let { entryName ->
-                    runCatching {
-                        ComicArchive.decodeImage(entry.file, entryName, maxSize, appContext.cacheDir)
-                    }.getOrNull()
-                }
-                if (!verifyTarget()) {
-                    loadingCoverKeys.remove(bindingKey)
-                    return@executeCancellable
+            fun postResult(cover: Bitmap?, count: Int?) {
+                mainHandler.post {
+                    if (pendingCovers[requestKey] !== bindings) return@post
+                    pendingCovers.remove(requestKey)
+                    if (!isOperational() || generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch ||
+                        bindings.keys.none { it.tag == requestKey }
+                    ) return@post
+                    if (count == null || !PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, entry.target)) {
+                        bindings.values.forEach { it(null, null) }
+                        return@post
+                    }
+                    // 与隐私清理在主线程串行执行，防止旧任务在清空后回写。
+                    pageCounts.put(versionKey, count)
+                    if (cover != null) coverCache.put(coverKey, cover) else failedCovers.add(coverKey)
+                    bindings.values.forEach { it(cover, count) }
                 }
             }
-
-            loadingCoverKeys.remove(bindingKey)
-            if (destroyed || !isShowing || !isActive()) {
+            if (destroyed || !isShowing || !isActive()) return@executeCancellable
+            if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)) {
+                postResult(null, null)
                 return@executeCancellable
             }
-
-            val resolvedCover = cover
-            val resolvedCount = totalPages ?: 0
-            mainHandler.post {
-                if (!isCurrentBinding()) return@post
-                if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, entry.target)) {
-                    invalidateCover()
-                    return@post
-                }
-                // 与隐私清理在主线程串行执行，防止旧任务在清空后回写。
-                if (needsScan) {
-                    pageCounts.put(versionKey, resolvedCount)
-                    if (resolvedCover != null) coverCache.put(coverKey, resolvedCover)
-                    else failedCovers.add(coverKey)
-                }
-                if (resolvedCover != null) {
-                    showCover(imageView, resolvedCover)
-                } else {
-                    setCoverPlaceholder(imageView)
-                }
-                onDecodedPageCount(resolvedCount, resolvedCover != null)
+            val entries = runCatching { ComicArchive.imageEntries(entry.file) }.getOrDefault(emptyList())
+            if (destroyed || !isShowing || !isActive()) return@executeCancellable
+            val cover = entries.firstOrNull()?.let { entryName ->
+                runCatching {
+                    ComicArchive.decodeImage(entry.file, entryName, maxSize, appContext.cacheDir)
+                }.getOrNull()
+            }
+            if (destroyed || !isShowing || !isActive()) return@executeCancellable
+            if (PrivacyAccessGuard.verifyOrdinaryBookForRemoval(appContext, entry.target)) {
+                postResult(cover, entries.size)
+            } else {
+                postResult(null, null)
             }
         }
     }
@@ -1530,7 +1531,6 @@ internal class HomeContent(
             bindCoverImage(
                 imageView = holder.imgCover,
                 ebookCover = holder.ebookCover,
-                bindingPrefix = "${section.name}#${holder.bindingId}",
                 entry = entry,
                 generation = bindGen,
                 epoch = bindEpoch,
