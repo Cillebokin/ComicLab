@@ -784,10 +784,16 @@ class HomeContentRobolectricTest {
             assertEquals(item(0).height, paths.height)
             assertEquals(gap, item(1).left - item(0).right)
             assertEquals(paths.width, item(1).right)
-            host.layoutRoot(963, 2000)
-            host.layoutRoot(963, 2000)
-            assertEquals(paths.width, item(1).right)
-            assertFalse(paths.canScrollHorizontally(1))
+            // 先完成上一次刷新，再只改变父容器宽度，避免手动二次布局掩盖问题。
+            paths.requestLayout()
+            shadowOf(Looper.getMainLooper()).idleFor(64, TimeUnit.MILLISECONDS)
+            for (width in listOf(963, 840, 1060)) {
+                host.rootView.layoutParams = host.rootView.layoutParams.apply { this.width = width }
+                shadowOf(Looper.getMainLooper()).idleFor(128, TimeUnit.MILLISECONDS)
+                assertEquals(width, host.rootView.width)
+                assertEquals(paths.width, item(1).right)
+                assertFalse(paths.canScrollHorizontally(1))
+            }
             refresh(1)
             assertEquals(paths.width, item(0).width)
         }

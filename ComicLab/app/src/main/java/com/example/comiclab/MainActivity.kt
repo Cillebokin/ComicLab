@@ -1559,10 +1559,10 @@ class MainActivity : AppCompatActivity() {
         dismissOrganizeUi()
         dismissBrowserOperationDialogs()
         fileTransferWorkflowController.onPrivacyMarksChanged()
+        if (::homeContent.isInitialized) {
+            homeContent.invalidateAndConceal()
+        }
         if (!isLocalPageSelected) {
-            if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
-                homeContent.invalidateAndConceal()
-            }
             if (browserInitialized) {
                 localDirectoryInvalidatedWhileHidden = true
             }

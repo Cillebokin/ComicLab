@@ -123,7 +123,7 @@
                         android:text="@string/home_action_continue"
                         android:drawableEnd="@drawable/ic_home_next"
                         android:autoSizeTextType="uniform"
-                        android:autoSizeMinTextSize="14dp"
+                        android:autoSizeMinTextSize="14sp"
                         android:autoSizeMaxTextSize="16sp"
                         android:maxLines="1"
                         android:drawableTint="@color/white"

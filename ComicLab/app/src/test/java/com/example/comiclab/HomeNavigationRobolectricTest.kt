@@ -13,6 +13,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ListView
 import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
 import com.example.comiclab.core.nas.NasCachedArchiveStore
 import com.example.comiclab.core.nas.NasDirectoryEntry
 import com.example.comiclab.core.nas.NasShareArchiveDownloader
@@ -238,6 +239,26 @@ class HomeNavigationRobolectricTest {
             assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.tvBrowserTitle).visibility)
             assertEquals(0, count.get())
             controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(sdk = [33, 36])
+    fun smallFontsAllowColdStartWithAndWithoutHome() {
+        prepareRoot()
+        val original = RuntimeEnvironment.getFontScale()
+        try {
+            for ((scale, enabled) in listOf(0.85f to true, 0.875f to true, 0.6f to false)) {
+                RuntimeEnvironment.setFontScale(scale)
+                AppSettings.setHomeEnabled(app, enabled)
+                Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+                    val activity = controller.get()
+                    assertTrue(activity.findViewById<View>(R.id.tvBrowserTitle).isShown)
+                    assertEquals(enabled, activity.findViewById<View>(R.id.btnHomeHeroContinue) != null)
+                }
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(original)
         }
     }
 
@@ -885,6 +906,51 @@ class HomeNavigationRobolectricTest {
     }
 
     @Test
+    fun markingDirectoryPrivateOnLocalRecyclesHiddenHomeCardsBeforeReturning() {
+        val folder = File(prepareRoot(), "personal").apply { check(mkdir()) }
+        val book = File(folder, "private.txt").apply { writeText("one") }
+        ReadingHistoryStore.record(app, book)
+        ReadingHistoryStore.record(app, File(folder, "hero.txt").apply { writeText("two") })
+        FavoriteComicStore.record(app, book)
+        FavoritePathStore.record(app, folder)
+
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            awaitHomeSnapshot(activity)
+            val shelves = listOf(R.id.listHomeRecent, R.id.listHomeFavorites, R.id.listHomePaths)
+                .map { activity.findViewById<RecyclerView>(it) }
+            val cards = shelves.map { list ->
+                assertEquals(1, list.adapter!!.itemCount)
+                list.measure(
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST)
+                )
+                list.layout(0, 0, list.measuredWidth, list.measuredHeight)
+                checkNotNull(list.getChildAt(0))
+            }
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            assertTrue(shelves.all { !it.isShown && it.childCount == 1 })
+            assertTrue(PrivacyStore.addPrivacyDirectory(app, folder))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            shelves.forEach {
+                assertEquals(0, it.adapter!!.itemCount)
+                assertEquals(0, it.childCount)
+            }
+            cards.forEach { assertNull(it.contentDescription) }
+            cards.take(2).forEach { card ->
+                assertEquals("", card.findViewById<TextView>(R.id.tvHomeBookTitle).text.toString())
+                assertEquals("", card.findViewById<TextView>(R.id.tvHomeBookMeta).text.toString())
+                assertEquals("", card.findViewById<TextView>(R.id.tvHomeEbookCover).text.toString())
+            }
+            assertEquals("", cards.last().findViewById<TextView>(R.id.tvHomePathName).text.toString())
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            awaitHomeSnapshot(activity)
+            assertTrue(shelves.all { it.adapter!!.itemCount == 0 })
+        }
+    }
+
+    @Test
     fun favoritePathJumpNavigatesDirectlyToOrdinaryLocalOrStaysOnHomeWhenInvalid() {
         val root = prepareRoot()
         val validFolder = File(root, "valid_folder").apply { check(mkdir()) }
@@ -916,7 +982,7 @@ class HomeNavigationRobolectricTest {
             awaitHomeSnapshot(activity)
 
             // 2. Valid favorite path click -> jumps once directly to LOCAL directory.
-            val paths = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.listHomePaths)
+            val paths = activity.findViewById<RecyclerView>(R.id.listHomePaths)
             paths.measure(
                 View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST)

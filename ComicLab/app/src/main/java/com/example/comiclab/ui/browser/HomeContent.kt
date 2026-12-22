@@ -255,8 +255,14 @@ internal class HomeContent(
         listPaths.adapter = pathsAdapter
         listPaths.itemAnimator = null
         listPaths.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
-            if (oldRight > oldLeft && right - left != oldRight - oldLeft) {
-                pathsAdapter.notifyItemRangeChanged(0, pathsAdapter.itemCount)
+            val width = right - left
+            if (width > 0 && width != oldRight - oldLeft) {
+                // 等本轮布局结束再按新宽度绑定，避免重排请求被当前布局吞掉。
+                listPaths.post {
+                    if (!destroyed && listPaths.width == width && pathsAdapter.itemCount > 0) {
+                        pathsAdapter.notifyItemRangeChanged(0, pathsAdapter.itemCount)
+                    }
+                }
             }
         }
         setAllActionEnabled(btnRecentAll, false)
@@ -443,6 +449,10 @@ internal class HomeContent(
             recentAdapter.submitEntries(emptyList())
             favoritesAdapter.submitEntries(emptyList())
             pathsAdapter.submitEntries(emptyList())
+            // 隐藏列表可能不再布局，重新挂载原适配器以立即回收旧卡片。
+            listRecent.adapter = recentAdapter
+            listFavorites.adapter = favoritesAdapter
+            listPaths.adapter = pathsAdapter
             listRecent.visibility = View.GONE
             listFavorites.visibility = View.GONE
             listPaths.visibility = View.GONE
@@ -1421,6 +1431,8 @@ internal class HomeContent(
         override fun onViewRecycled(holder: BookViewHolder) {
             unfinishedCovers.remove(holder.bindingId)
             cancelCoverBind(holder.imgCover)
+            holder.tvTitle.text = ""
+            holder.tvMeta.text = ""
             holder.ebookCover.text = ""
             holder.progress.tag = null
             holder.progress.visibility = View.GONE

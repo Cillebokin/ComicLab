@@ -48,7 +48,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:autoSizeTextType="uniform"
-                android:autoSizeMinTextSize="12dp"
+                android:autoSizeMinTextSize="12sp"
                 android:autoSizeMaxTextSize="@dimen/text_app_title"
                 android:autoSizeStepGranularity="1px"
                 android:maxLines="1"
