@@ -215,6 +215,94 @@ class HomeContentRobolectricTest {
     }
 
     @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h800dp-xxxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun oversizedIllustrationRequestReusesOriginalOnRefresh() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        withHomeHost(executor) { host ->
+            val empty = host.rootView.findViewById<ImageView>(R.id.imgHomeFirstBook)
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            val original = (empty.drawable as BitmapDrawable).bitmap
+            assertTrue(original.width < empty.maxWidth)
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            assertTrue(original === (empty.drawable as BitmapDrawable).bitmap)
+            host.home.onHide()
+            assertNull(empty.drawable)
+        }
+    }
+
+    @Test
+    @Config(sdk = [33, 36], qualifiers = "zh-rCN-w320dp-h800dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun continueButtonFitsLargeChineseText() = checkLargeContinueButton()
+
+    @Test
+    @Config(sdk = [33, 36], qualifiers = "en-rUS-w320dp-h800dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun continueButtonFitsLargeEnglishText() = checkLargeContinueButton()
+
+    private fun checkLargeContinueButton() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        ReadingHistoryStore.record(context, File(storageRoot, "story.txt").apply { writeText("one") })
+        val original = RuntimeEnvironment.getFontScale()
+        try {
+            for (scale in listOf(1.5f, 2f)) {
+                RuntimeEnvironment.setFontScale(scale)
+                withHomeHost(executor) { host ->
+                    host.home.onShow()
+                    flushExecutorAndMain(executor)
+                    val button = host.rootView.findViewById<Button>(R.id.btnHomeHeroContinue)
+                    host.layoutRoot(960, 2400)
+                    assertTrue(button.isShown)
+                    assertEquals(1, button.lineCount)
+                    assertEquals(0, button.layout.getEllipsisCount(0))
+                    assertTrue(button.paint.measureText(button.text.toString()) <=
+                        button.width - button.compoundPaddingLeft - button.compoundPaddingRight)
+                }
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(original)
+        }
+    }
+
+    @Test
+    fun privacyChangeBeforeCoverDeliveryLeavesNoCachedData() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val folder = File(storageRoot, "private").apply { check(mkdir()) }
+        ReadingHistoryStore.record(context, validComicFile(folder, "cover.cbz", 1))
+        FavoriteComicStore.record(context, validComicFile(folder, "no-cover.cbz", 0))
+        withHomeHost(executor) { host ->
+            val queue = BoundedKeyedTaskQueue(1)
+            ReflectionHelpers.setField(host.home, "coverTasks", queue)
+            val release = CountDownLatch(1)
+            val drained = CountDownLatch(1)
+            queue.execute("hold") { release.await(5, TimeUnit.SECONDS) }
+            try {
+                host.home.onShow()
+                flushExecutorAndMain(executor)
+                host.layoutRoot()
+                assertEquals("cover", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
+                val favorites = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+                assertNotNull(favorites.getChildAt(0).findViewById<ImageView>(R.id.imgHomeBookCover).tag)
+                queue.execute("drain") { drained.countDown() }
+                release.countDown()
+                assertTrue(drained.await(5, TimeUnit.SECONDS))
+                // 后台已完成解码，主线程尚未接收结果，此时目录变为隐私目录。
+                assertTrue(PrivacyStore.addPrivacyDirectory(context, folder))
+                flushExecutorAndMain(executor)
+                assertTrue(host.rootView.findViewById<View>(R.id.layoutHomeHeroEmpty).isShown)
+                assertEquals(0, ReflectionHelpers.getField<android.util.LruCache<*, *>>(host.home, "coverCache").size())
+                assertEquals(0, ReflectionHelpers.getField<android.util.LruCache<*, *>>(host.home, "pageCounts").size())
+                assertTrue(ReflectionHelpers.getField<Set<*>>(host.home, "failedCovers").isEmpty())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
     fun bookDeletedWhileCoverIsQueuedRefreshesHomeWithoutUserAction() {
         val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
         val book = validComicFile(storageRoot, "removed.cbz", 1)

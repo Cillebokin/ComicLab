@@ -10,6 +10,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -174,7 +175,8 @@ internal class HomeContent(
     private val scrollRoot: NestedScrollView = rootView.findViewById(R.id.homeContentRoot)
     private val sections: LinearLayout = rootView.findViewById(R.id.layoutHomeSections)
     private val firstBook: ImageView = rootView.findViewById(R.id.imgHomeFirstBook)
-    private var illustration: Bitmap? = null
+    private class Illustration(val requestedWidth: Int, val bitmap: Bitmap)
+    private var illustration: Illustration? = null
     private val shelves = listOf<View>(
         rootView.findViewById(R.id.cardHomeRecent),
         rootView.findViewById(R.id.cardHomeFavorites),
@@ -254,6 +256,13 @@ internal class HomeContent(
     }
 
     init {
+        // 大字体下允许按钮按可用宽度缩至 14dp，小字体保留 XML 的 14sp～16sp。
+        val minPx = (14 * context.resources.displayMetrics.density).roundToInt()
+        if (btnHeroContinue.autoSizeMinTextSize > minPx) {
+            btnHeroContinue.setAutoSizeTextTypeUniformWithConfiguration(
+                minPx, btnHeroContinue.autoSizeMaxTextSize, 1, TypedValue.COMPLEX_UNIT_PX
+            )
+        }
         listRecent.layoutManager = recentLayoutManager
         listRecent.adapter = recentAdapter
         listFavorites.layoutManager = favoritesLayoutManager
@@ -522,12 +531,14 @@ internal class HomeContent(
                     hero != null && ReaderFileDetector.isEbook(hero.file) -> heroWidth
                     else -> 0
                 }
-                val bitmap = if (width > 0) {
-                    cachedIllustration?.takeIf { it.width == width } ?: decodeIllustration(width)
+                // 解码不放大原图，高密度屏幕下位图可能小于请求宽度。
+                val image = if (width > 0) {
+                    cachedIllustration?.takeIf { it.requestedWidth == width }
+                        ?: decodeIllustration(width)?.let { Illustration(width, it) }
                 } else null
                 if (cancelFlag.get()) return@submit
                 mainHandler.post {
-                    onSnapshotLoaded(snapshot, result, bitmap)
+                    onSnapshotLoaded(snapshot, result, image)
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -544,7 +555,7 @@ internal class HomeContent(
         }
     }.getOrNull()
 
-    private fun onSnapshotLoaded(snapshot: RunningSnapshot, result: SnapshotResult, bitmap: Bitmap?) {
+    private fun onSnapshotLoaded(snapshot: RunningSnapshot, result: SnapshotResult, image: Illustration?) {
         if (runningSnapshot !== snapshot) return
         runningSnapshot = null
         val shouldRefetch = pendingRefresh
@@ -569,7 +580,7 @@ internal class HomeContent(
             historySectionData = result.historyData
             favoriteSectionData = result.favoriteData
             pathSectionData = result.pathData
-            illustration = bitmap
+            illustration = image
             renderAllSections(result.isEmpty)
         }
 
@@ -740,7 +751,7 @@ internal class HomeContent(
         shelves.forEach { it.visibility = if (empty) View.GONE else View.VISIBLE }
         sections.gravity = if (empty) Gravity.CENTER_VERTICAL else Gravity.TOP
         firstBook.isVisible = empty && illustration != null
-        if (firstBook.isVisible) firstBook.setImageBitmap(illustration) else firstBook.setImageDrawable(null)
+        if (firstBook.isVisible) firstBook.setImageBitmap(illustration?.bitmap) else firstBook.setImageDrawable(null)
         renderHistorySections()
         renderFavoritesSection()
         renderPathsSection()
@@ -1250,7 +1261,7 @@ internal class HomeContent(
             if (ebookCover == null) {
                 imageView.imageTintList = null
                 imageView.scaleType = ImageView.ScaleType.FIT_CENTER
-                illustration?.let { imageView.setImageBitmap(it) }
+                illustration?.let { imageView.setImageBitmap(it.bitmap) }
             } else {
                 ebookCover.visibility = View.VISIBLE
                 ebookCover.text = entry.title
@@ -1337,12 +1348,6 @@ internal class HomeContent(
                     loadingCoverKeys.remove(bindingKey)
                     return@executeCancellable
                 }
-                pageCounts.put(versionKey, totalPages)
-                if (cover != null) {
-                    coverCache.put(coverKey, cover)
-                } else {
-                    failedCovers.add(coverKey)
-                }
             }
 
             loadingCoverKeys.remove(bindingKey)
@@ -1357,6 +1362,12 @@ internal class HomeContent(
                 if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, entry.target)) {
                     invalidateCover()
                     return@post
+                }
+                // 与隐私清理在主线程串行执行，防止旧任务在清空后回写。
+                if (needsScan) {
+                    pageCounts.put(versionKey, resolvedCount)
+                    if (resolvedCover != null) coverCache.put(coverKey, resolvedCover)
+                    else failedCovers.add(coverKey)
                 }
                 if (resolvedCover != null) {
                     showCover(imageView, resolvedCover)
