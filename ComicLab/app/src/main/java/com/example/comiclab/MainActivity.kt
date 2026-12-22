@@ -2763,6 +2763,16 @@ class MainActivity : AppCompatActivity() {
         linearLayoutTool.visibility = browserVisibility
         fileListPanel.visibility = browserVisibility
         if (::homeContentRoot.isInitialized) homeContentRoot.isVisible = !showBrowser
+        if (::sourceSwitchDock.isInitialized) {
+            // 首页会滚到导航栏后方，按钮未处理的触摸由底栏接住。
+            sourceSwitchDock.isClickable = !showBrowser
+            syncScrimAccessibility()
+            if (showBrowser) {
+                sourceSwitchDock.background = null
+            } else {
+                sourceSwitchDock.setBackgroundResource(R.drawable.bg_home_dock_fade)
+            }
+        }
     }
 
     private fun syncScrimAccessibility() {
@@ -2770,6 +2780,9 @@ class MainActivity : AppCompatActivity() {
         sourceSwitchDock.importantForAccessibility =
             if (readingHistoryScrim.isVisible) {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else if (sourceSwitchDock.isClickable) {
+                // 空白区域只挡触摸，不作为额外的无障碍按钮。
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO
             } else {
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }

@@ -9,7 +9,7 @@
     android:paddingStart="12dp"
     android:paddingTop="6dp"
     android:paddingEnd="12dp"
-    android:paddingBottom="12dp"
+    android:paddingBottom="76dp"
     android:scrollbars="none">
 
     <LinearLayout
@@ -261,7 +261,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:fontFamily="sans-serif-medium"
-                    app:drawableStartCompat="@drawable/ic_home_bookmark"
+                    app:drawableStartCompat="@drawable/ic_home_section_recent"
                     android:drawablePadding="7dp"
                     android:gravity="start|center_vertical"
                     android:textAlignment="viewStart"
@@ -363,7 +363,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:fontFamily="sans-serif-medium"
-                    app:drawableStartCompat="@drawable/ic_home_bookmark"
+                    app:drawableStartCompat="@drawable/ic_home_section_favorites"
                     android:drawablePadding="7dp"
                     android:gravity="start|center_vertical"
                     android:textAlignment="viewStart"
@@ -465,7 +465,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:fontFamily="sans-serif-medium"
-                    app:drawableStartCompat="@drawable/ic_home_bookmark"
+                    app:drawableStartCompat="@drawable/ic_home_section_paths"
                     android:drawablePadding="7dp"
                     android:gravity="start|center_vertical"
                     android:textAlignment="viewStart"

@@ -4,10 +4,14 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.graphics.Insets
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -307,17 +311,84 @@ class HomeNavigationRobolectricTest {
             AppSettings.setHomeEnabled(app, true)
             controller.pause().resume()
             assertEquals(dock.layoutParams.height, files.paddingBottom)
+            assertNull(dock.background)
             assertEquals(View.VISIBLE, home.visibility)
             assertTrue(local.isSelected)
             home.performClick()
             awaitHomeSnapshot(activity)
             assertTrue(home.isSelected)
+            assertNotNull(dock.background)
+            val homeRoot = activity.findViewById<View>(R.id.homeContentRoot)
+            assertTrue(homeRoot.paddingBottom >= dock.layoutParams.height)
+            assertEquals(
+                androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID,
+                (homeRoot.layoutParams as androidx.constraintlayout.widget.ConstraintLayout.LayoutParams).bottomToBottom
+            )
             AppSettings.setHomeEnabled(app, false)
             controller.pause().resume()
             assertTrue(local.isSelected)
+            assertNull(dock.background)
             assertEquals(View.GONE, dock.visibility)
             assertEquals(0, files.paddingBottom)
-            assertEquals(View.GONE, activity.findViewById<View>(R.id.homeContentRoot).visibility)
+            assertEquals(View.GONE, homeRoot.visibility)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h610dp-xxhdpi")
+    fun homeDockBlocksTouchesOnCoveredFolderButKeepsTabsClickable() {
+        val folder = File(prepareRoot(), "收藏路径").apply { check(mkdir()) }
+        val book = File(folder, "book.txt").apply { writeText("one") }
+        ReadingHistoryStore.record(app, book)
+        ReadingHistoryStore.record(app, File(folder, "hero.txt").apply { writeText("two") })
+        FavoriteComicStore.record(app, book)
+        FavoritePathStore.record(app, folder)
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val main = shadowOf(Looper.getMainLooper())
+            val dock = activity.findViewById<View>(R.id.sourceSwitchDock)
+            val track = activity.findViewById<View>(R.id.sourceSwitchTrack)
+            val home = activity.findViewById<View>(R.id.btnSourceHome)
+            val local = activity.findViewById<View>(R.id.btnSourceLocal)
+            val scroll = activity.findViewById<ViewGroup>(R.id.homeContentRoot)
+            fun dp(value: Int) = Math.round(value * activity.resources.displayMetrics.density)
+            fun View.xy() = IntArray(2).also { getLocationInWindow(it) }
+            fun tap(x: Int, y: Int) {
+                val now = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(now, now, action, x.toFloat(), y.toFloat(), 0)
+                    try {
+                        activity.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+                main.idleFor(300, TimeUnit.MILLISECONDS)
+            }
+
+            awaitHomeSnapshot(activity)
+            activity.findViewById<View>(R.id.main).dispatchApplyWindowInsets(
+                WindowInsets.Builder().setInsets(WindowInsets.Type.systemBars(), Insets.of(0, dp(24), 0, dp(24))).build()
+            )
+            main.idleFor(300, TimeUnit.MILLISECONDS)
+            val card = activity.findViewById<RecyclerView>(R.id.listHomePaths).getChildAt(0)
+            scroll.scrollTo(0, scroll.getChildAt(0).height)
+            assertEquals(dp(12), dock.xy()[1] - card.xy()[1] - card.height)
+            // 让可点击的目录卡片移到导航胶囊边缘和渐变底端后方。
+            for ((x, y) in listOf(
+                track.xy()[0] + dp(2) to track.xy()[1] + track.height / 2,
+                dock.width / 2 to dock.xy()[1] + dock.height - dp(3)
+            )) {
+                scroll.scrollBy(0, card.xy()[1] + card.height / 2 - y)
+                assertEquals(y, card.xy()[1] + card.height / 2)
+                assertTrue(x in card.xy()[0] until card.xy()[0] + card.width)
+                tap(x, y)
+                assertTrue(home.isSelected)
+            }
+            tap(local.xy()[0] + local.width / 2, local.xy()[1] + local.height / 2)
+            assertTrue(local.isSelected)
+            assertFalse(dock.isClickable)
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, dock.importantForAccessibility)
         }
     }
 
@@ -435,7 +506,8 @@ class HomeNavigationRobolectricTest {
             val dock = activity.findViewById<View>(R.id.sourceSwitchDock)
             val scrim = activity.findViewById<View>(R.id.readingHistoryScrim)
 
-            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, dock.importantForAccessibility)
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, dock.importantForAccessibility)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).isImportantForAccessibility)
             assertTrue(activity.findViewById<View>(R.id.btnHomeFavoritesAll).performClick())
             assertEquals(View.VISIBLE, scrim.visibility)
             assertEquals(
@@ -448,7 +520,8 @@ class HomeNavigationRobolectricTest {
             ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals(View.GONE, scrim.visibility)
-            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, dock.importantForAccessibility)
+            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, dock.importantForAccessibility)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).isImportantForAccessibility)
             assertFalse(activity.isFinishing)
 
             // Second Back on HOME root exits MainActivity.

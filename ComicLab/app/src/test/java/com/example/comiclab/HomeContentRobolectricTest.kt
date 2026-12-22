@@ -1008,6 +1008,42 @@ class HomeContentRobolectricTest {
     }
 
     @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h800dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun narrowPathCardsKeepFolderNamesAndParentsReadable() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        repeat(6) {
+            FavoritePathStore.record(context, File(storageRoot, "父目录$it/短篇集").apply { check(mkdirs()) })
+        }
+        val original = RuntimeEnvironment.getFontScale()
+        try {
+            for (scale in listOf(1.6f, 2f)) {
+                RuntimeEnvironment.setFontScale(scale)
+                withHomeHost(executor) { host ->
+                    host.home.onShow()
+                    flushExecutorAndMain(executor)
+                    val paths = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
+                    for (width in listOf(320, 260, 240, 390)) {
+                        host.rootView.layoutParams = host.rootView.layoutParams.apply { this.width = width * 3 }
+                        shadowOf(Looper.getMainLooper()).idleFor(128, TimeUnit.MILLISECONDS)
+                        val card = paths.findViewHolderForAdapterPosition(0)!!.itemView
+                        for (id in listOf(R.id.tvHomePathName, R.id.tvHomePathMeta)) {
+                            val label = card.findViewById<TextView>(id)
+                            val case = "${label.text} ${width}dp fontScale=$scale"
+                            assertTrue(case, label.isShown)
+                            val hidden = label.layout.getEllipsisCount(0)
+                            assertTrue(case, hidden < label.text.length)
+                            if (width >= 320 && scale == 1.6f) assertEquals(case, 0, hidden)
+                        }
+                    }
+                }
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(original)
+        }
+    }
+
+    @Test
     fun largeTextKeepsSingleAndDoubleLinePathCardsAligned() {
         val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
         val original = RuntimeEnvironment.getFontScale()

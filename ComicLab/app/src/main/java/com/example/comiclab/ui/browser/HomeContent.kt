@@ -947,7 +947,10 @@ internal class HomeContent(
             val unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
             card.measure(unspecified, unspecified)
             card.minimumHeight = card.measuredHeight
-            return PathHolder(card)
+            val holder = PathHolder(card)
+            // 空卡片宽度已包含图标和间距，另给目录名预留一个全宽字和省略号。
+            card.minimumWidth = card.measuredWidth + (holder.name.textSize * 2).roundToInt()
+            return holder
         }
 
         override fun onBindViewHolder(holder: PathHolder, position: Int) {
@@ -962,7 +965,7 @@ internal class HomeContent(
                 itemCount == 1 -> width
                 column % 2 == 0 -> (available + 1) / 2
                 else -> available / 2
-            }
+            }.coerceAtLeast(holder.itemView.minimumWidth).coerceAtMost(width)
             params.marginEnd = if (column == (itemCount - 1) / rows) 0 else gap
             params.topMargin = if (rows == 2 && position % 2 == 1) gap / 2 else 0
             params.bottomMargin = if (rows == 2 && position % 2 == 0) gap - gap / 2 else 0
