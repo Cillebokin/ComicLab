@@ -57,6 +57,7 @@ import com.example.comiclab.core.store.PrefsGateway
 import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.ui.reader.common.ReaderBrightnessController
 import com.example.comiclab.ui.reader.common.ReaderControlsController
+import com.example.comiclab.ui.reader.common.ReaderToolbarStatusController
 import com.example.comiclab.ui.reader.manga.ReaderDoublePageSnapHelper
 import com.example.comiclab.ui.reader.manga.ReaderPageZoomLayout
 import com.example.comiclab.ui.reader.manga.MangaPageAdapter
@@ -110,6 +111,7 @@ class MangaReaderActivity : AppCompatActivity() {
     private lateinit var listReaderPages: ZoomableReaderRecyclerView
     private lateinit var readerLayoutManager: LinearLayoutManager
     private lateinit var layoutReaderToolbar: View
+    private var readerToolbarStatusController: ReaderToolbarStatusController? = null
     private lateinit var layoutReaderProgress: View
     private lateinit var readerPreviewScrim: View
     private lateinit var layoutReaderPreviewPanel: View
@@ -366,9 +368,11 @@ class MangaReaderActivity : AppCompatActivity() {
         applyKeepScreenOnSetting()
         applyReaderBrightnessSetting()
         updateBrightnessControls()
+        readerToolbarStatusController?.start()
     }
 
     override fun onPause() {
+        readerToolbarStatusController?.stop()
         pageAdapter?.onReaderPaused()
         readerPreviewAdapter?.setDecodingEnabled(false)
         handler.removeCallbacks(readerCheckpointRunnable)
@@ -393,6 +397,8 @@ class MangaReaderActivity : AppCompatActivity() {
             stopReaderLoads()
             readerProgressController.shutdown()
             handler.removeCallbacksAndMessages(null)
+            readerToolbarStatusController?.close()
+            readerToolbarStatusController = null
             readerControlsController.close()
             pageAdapter?.close()
             pageAdapter = null
@@ -462,6 +468,13 @@ class MangaReaderActivity : AppCompatActivity() {
             }
         }
         layoutReaderToolbar = findViewById(R.id.layoutReaderToolbar)
+        readerToolbarStatusController = ReaderToolbarStatusController(
+            context = this,
+            clockView = findViewById(R.id.tvReaderClock),
+            batteryContainer = findViewById(R.id.layoutReaderBattery),
+            batteryIconView = findViewById(R.id.imgReaderBattery),
+            batteryTextView = findViewById(R.id.tvReaderBattery)
+        )
         layoutReaderProgress = findViewById(R.id.layoutReaderProgress)
         readerPreviewScrim = findViewById(R.id.readerPreviewScrim)
         layoutReaderPreviewPanel = findViewById(R.id.layoutReaderPreviewPanel)
@@ -491,7 +504,10 @@ class MangaReaderActivity : AppCompatActivity() {
             rootView = rootView,
             toolbar = layoutReaderToolbar,
             progressPanel = layoutReaderProgress,
-            onControlsShown = { updateBrightnessControls() },
+            onControlsShown = {
+                updateBrightnessControls()
+                readerToolbarStatusController?.refresh()
+            },
             onVisibilityChanged = { updateReaderGestureExclusionRects() }
         )
         readerControlsController.setAutoHideSystemBarsEnabled(autoHideSystemBarsEnabled)

@@ -48,6 +48,7 @@ import com.example.comiclab.ebook.mobi.MobiParseException
 import com.example.comiclab.ebook.mobi.MobiParseError
 import com.example.comiclab.ui.reader.common.ReaderBrightnessController
 import com.example.comiclab.ui.reader.common.ReaderControlsController
+import com.example.comiclab.ui.reader.common.ReaderToolbarStatusController
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.concurrent.Executors
@@ -56,6 +57,7 @@ class EbookReaderActivity : AppCompatActivity() {
 
     private lateinit var rootView: View
     private lateinit var layoutEbookToolbar: View
+    private var readerToolbarStatusController: ReaderToolbarStatusController? = null
     private lateinit var layoutEbookReaderProgress: View
     private lateinit var tvTitle: TextView
     private lateinit var tvStatus: TextView
@@ -118,6 +120,13 @@ class EbookReaderActivity : AppCompatActivity() {
 
         rootView = findViewById(R.id.main)
         layoutEbookToolbar = findViewById(R.id.layoutEbookToolbar)
+        readerToolbarStatusController = ReaderToolbarStatusController(
+            context = this,
+            clockView = findViewById(R.id.tvEbookClock),
+            batteryContainer = findViewById(R.id.layoutEbookBattery),
+            batteryIconView = findViewById(R.id.imgEbookBattery),
+            batteryTextView = findViewById(R.id.tvEbookBattery)
+        )
         layoutEbookReaderProgress = findViewById(R.id.layoutEbookReaderProgress)
         tvTitle = findViewById(R.id.tvEbookReaderTitle)
         tvStatus = findViewById(R.id.tvEbookReaderStatus)
@@ -133,7 +142,10 @@ class EbookReaderActivity : AppCompatActivity() {
             rootView = rootView,
             toolbar = layoutEbookToolbar,
             progressPanel = layoutEbookReaderProgress,
-            onControlsShown = { updateBrightnessControls() }
+            onControlsShown = {
+                updateBrightnessControls()
+                readerToolbarStatusController?.refresh()
+            }
         )
         readerControlsController.setAutoHideSystemBarsEnabled(autoHideSystemBarsEnabled)
 
@@ -190,6 +202,7 @@ class EbookReaderActivity : AppCompatActivity() {
         applyKeepScreenOnSetting()
         applyReaderBrightnessSetting()
         updateBrightnessControls()
+        readerToolbarStatusController?.start()
         if (readerControlsVisible) {
             showReaderControlsTemporarily()
         }
@@ -217,6 +230,7 @@ class EbookReaderActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        readerToolbarStatusController?.stop()
         readerControlsController.cancelAutoHide()
         saveCurrentProgress(force = true)
         restoreSystemBrightness()
@@ -233,6 +247,8 @@ class EbookReaderActivity : AppCompatActivity() {
         sourcePrivacy.close()
         progressSaveHandler.removeCallbacks(savePendingProgress)
         loadGeneration++
+        readerToolbarStatusController?.close()
+        readerToolbarStatusController = null
         readerControlsController.close()
         rendererErrorDialog?.dismiss()
         rendererErrorDialog = null

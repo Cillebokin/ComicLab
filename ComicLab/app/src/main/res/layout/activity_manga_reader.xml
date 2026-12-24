@@ -39,69 +39,140 @@
         android:layout_marginTop="12dp"
         android:layout_marginEnd="12dp"
         android:background="@drawable/bg_reader_control_panel"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="12dp"
-        android:paddingTop="14dp"
-        android:paddingBottom="14dp">
+        android:orientation="vertical"
+        android:paddingStart="14dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="12dp">
 
-        <TextView
-            android:id="@+id/tvReaderTitle"
-            android:layout_width="0dp"
+        <LinearLayout
+            android:id="@+id/layoutReaderStatusRow"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/white"
-            android:textSize="@dimen/text_value" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btnReaderEnhance"
-            android:layout_width="@dimen/reader_toolbar_preview_button_width"
-            android:layout_height="@dimen/reader_toolbar_preview_button_height"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_preview_action_button"
-            android:gravity="center"
-            android:includeFontPadding="false"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:paddingStart="6dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="6dp"
-            android:paddingBottom="0dp"
-            android:singleLine="true"
-            android:text="@string/reader_enhance"
-            android:textAllCaps="false"
-            android:textColor="@color/white"
-            android:textSize="@dimen/text_caption" />
+            <TextView
+                android:id="@+id/tvReaderClock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:letterSpacing="0.04"
+                android:maxLines="1"
+                android:textColor="#CCFFFFFF"
+                android:textSize="12sp" />
 
-        <Button android:id="@+id/btnReaderTranslate" android:layout_width="@dimen/reader_toolbar_preview_button_width"
-            android:layout_height="@dimen/reader_toolbar_preview_button_height" android:layout_marginStart="8dp"
-            android:background="@drawable/bg_preview_action_button" android:text="@string/translation_reader_action"
-            android:visibility="gone" android:minWidth="0dp" android:minHeight="0dp" android:padding="0dp" android:singleLine="true"
-            android:includeFontPadding="false" android:textAllCaps="false" android:textColor="@color/white"
-            android:textSize="@dimen/text_caption" />
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
-        <Button
-            android:id="@+id/btnReaderPreview"
-            android:layout_width="@dimen/reader_toolbar_preview_button_width"
-            android:layout_height="@dimen/reader_toolbar_preview_button_height"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_preview_action_button"
-            android:gravity="center"
-            android:includeFontPadding="false"
-            android:minWidth="0dp"
-            android:minHeight="0dp"
-            android:paddingStart="6dp"
-            android:paddingTop="0dp"
-            android:paddingEnd="6dp"
-            android:paddingBottom="0dp"
-            android:singleLine="true"
-            android:text="@string/reader_preview"
-            android:textAllCaps="false"
-            android:textColor="@color/white"
-            android:textSize="@dimen/text_caption" />
+            <LinearLayout
+                android:id="@+id/layoutReaderBattery"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/imgReaderBattery"
+                    android:layout_width="20dp"
+                    android:layout_height="11dp"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:id="@+id/tvReaderBattery"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="5dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:fontFeatureSettings="tnum"
+                    android:includeFontPadding="false"
+                    android:letterSpacing="0.02"
+                    android:maxLines="1"
+                    android:textColor="#CCFFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvReaderTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:textColor="@color/white"
+                android:textSize="@dimen/text_value" />
+
+            <Button
+                android:id="@+id/btnReaderEnhance"
+                android:layout_width="@dimen/reader_toolbar_preview_button_width"
+                android:layout_height="@dimen/reader_toolbar_preview_button_height"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_preview_action_button"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="6dp"
+                android:paddingTop="0dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="0dp"
+                android:singleLine="true"
+                android:text="@string/reader_enhance"
+                android:textAllCaps="false"
+                android:textColor="@color/white"
+                android:textSize="@dimen/text_caption" />
+
+            <Button
+                android:id="@+id/btnReaderTranslate"
+                android:layout_width="@dimen/reader_toolbar_preview_button_width"
+                android:layout_height="@dimen/reader_toolbar_preview_button_height"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_preview_action_button"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:padding="0dp"
+                android:singleLine="true"
+                android:text="@string/translation_reader_action"
+                android:textAllCaps="false"
+                android:textColor="@color/white"
+                android:textSize="@dimen/text_caption"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnReaderPreview"
+                android:layout_width="@dimen/reader_toolbar_preview_button_width"
+                android:layout_height="@dimen/reader_toolbar_preview_button_height"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_preview_action_button"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="6dp"
+                android:paddingTop="0dp"
+                android:paddingEnd="6dp"
+                android:paddingBottom="0dp"
+                android:singleLine="true"
+                android:text="@string/reader_preview"
+                android:textAllCaps="false"
+                android:textColor="@color/white"
+                android:textSize="@dimen/text_caption" />
+        </LinearLayout>
     </LinearLayout>
 
     <View
