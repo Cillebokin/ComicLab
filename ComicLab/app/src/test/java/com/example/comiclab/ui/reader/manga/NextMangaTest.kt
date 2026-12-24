@@ -34,4 +34,19 @@ class NextMangaTest {
             assertNull(findNextManga(large, DirectorySortOrder.SIZE_ASC))
         } finally { dir.deleteRecursively() }
     }
+
+    @Test fun respectsNaturalAscendingAndDescendingOrder() {
+        val dir = Files.createTempDirectory("next-manga-natural").toFile()
+        try {
+            val ch1 = dir.resolve("ch1.cbz").apply { writeText("1") }
+            val ch2 = dir.resolve("ch2.cbz").apply { writeText("2") }
+            val ch10 = dir.resolve("ch10.cbz").apply { writeText("10") }
+            assertEquals(ch2, findNextManga(ch1, DirectorySortOrder.NATURAL_ASC))
+            assertEquals(ch10, findNextManga(ch2, DirectorySortOrder.NATURAL_ASC))
+            assertNull(findNextManga(ch10, DirectorySortOrder.NATURAL_ASC))
+            assertEquals(ch2, findNextManga(ch10, DirectorySortOrder.NATURAL_DESC))
+            assertEquals(ch1, findNextManga(ch2, DirectorySortOrder.NATURAL_DESC))
+            assertNull(findNextManga(ch1, DirectorySortOrder.NATURAL_DESC))
+        } finally { dir.deleteRecursively() }
+    }
 }

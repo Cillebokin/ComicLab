@@ -53,4 +53,79 @@ class DirectorySortPolicyTest {
 
         assertEquals(listOf(fileA, fileB), sorted)
     }
+
+    @Test
+    fun naturalSortOrdersNumbersNumericallyAndKeepsDirectoriesFirst() {
+        val dir10 = File("/library/卷10")
+        val dir2 = File("/library/卷2")
+        val dir1 = File("/library/卷1")
+        val file10 = File("/library/第10话.cbz")
+        val file2 = File("/library/第2话.cbz")
+        val file02 = File("/library/第02话.cbz")
+        val fileHugeSmall = File("/library/第999999999999999999999话.cbz")
+        val fileHugeLarge = File("/library/第1000000000000000000000话.cbz")
+        val input = listOf(fileHugeLarge, dir10, file10, dir2, file2, file02, dir1, fileHugeSmall)
+        val metadataReads = mutableMapOf<File, Int>()
+
+        val asc = DirectorySortPolicy.sort(
+            files = input,
+            order = DirectorySortOrder.NATURAL_ASC
+        ) { file ->
+            metadataReads[file] = metadataReads.getOrDefault(file, 0) + 1
+            DirectorySortMetadata(
+                isDirectory = file in setOf(dir1, dir2, dir10),
+                name = file.name,
+                modifiedAt = 0L,
+                sizeBytes = 0L
+            )
+        }
+
+        assertEquals(
+            listOf(dir1, dir2, dir10, file02, file2, file10, fileHugeSmall, fileHugeLarge),
+            asc
+        )
+        assertEquals(input.associateWith { 1 }, metadataReads)
+
+        val desc = DirectorySortPolicy.sort(
+            files = input,
+            order = DirectorySortOrder.NATURAL_DESC
+        ) { file ->
+            DirectorySortMetadata(
+                isDirectory = file in setOf(dir1, dir2, dir10),
+                name = file.name,
+                modifiedAt = 0L,
+                sizeBytes = 0L
+            )
+        }
+
+        assertEquals(
+            listOf(dir10, dir2, dir1, fileHugeLarge, fileHugeSmall, file10, file2, file02),
+            desc
+        )
+    }
+
+    @Test
+    fun naturalSortDiffersFromLexicographicalNameSort() {
+        val file2 = File("/library/2.cbz")
+        val file10 = File("/library/10.cbz")
+        val fileA2 = File("/library/vol2.cbz")
+        val fileA10 = File("/library/Vol10.cbz")
+        val input = listOf(file10, fileA10, file2, fileA2)
+        val reader: (File) -> DirectorySortMetadata = { file ->
+            DirectorySortMetadata(isDirectory = false, name = file.name, modifiedAt = 0L, sizeBytes = 0L)
+        }
+
+        assertEquals(
+            listOf(file10, file2, fileA10, fileA2),
+            DirectorySortPolicy.sort(input, DirectorySortOrder.NAME_ASC, reader)
+        )
+        assertEquals(
+            listOf(file2, file10, fileA2, fileA10),
+            DirectorySortPolicy.sort(input, DirectorySortOrder.NATURAL_ASC, reader)
+        )
+        assertEquals(
+            listOf(fileA10, fileA2, file10, file2),
+            DirectorySortPolicy.sort(input, DirectorySortOrder.NATURAL_DESC, reader)
+        )
+    }
 }

@@ -27,15 +27,14 @@ internal class SortAndSearchController(
     private val reloadCurrentDirectory: () -> Unit
 ) {
     internal fun showSortDialog() {
-        val sortModes = FileSortMode.values()
-        val currentMode = currentSortMode()
-        val items = sortModes.map { sortMode ->
+        val currentOrder = currentDirectorySortOrder()
+        val items = FileSortMode.entries.map { sortMode ->
             RoundedPopupMenuItem(
                 label = activity.getString(sortMode.labelResId),
-                isSelected = sortMode == currentMode
+                isSelected = sortMode.order == currentOrder
             ) {
                 prefsProvider().edit()
-                    .putString(KEY_SORT_MODE, sortMode.name)
+                    .putString(DirectorySortPolicy.KEY_SORT_MODE, sortMode.order.name)
                     .apply()
                 reloadCurrentDirectory()
             }
@@ -70,22 +69,17 @@ internal class SortAndSearchController(
         return DirectorySortPolicy.savedOrder(prefsProvider())
     }
 
-    private fun currentSortMode(): FileSortMode {
-        val savedMode = prefsProvider().getString(KEY_SORT_MODE, null)
-        return FileSortMode.values().firstOrNull { it.name == savedMode }
-            ?: FileSortMode.NAME_ASC
-    }
-
-    private enum class FileSortMode(val labelResId: Int) {
-        NAME_ASC(R.string.sort_by_name_asc),
-        NAME_DESC(R.string.sort_by_name_desc),
-        MODIFIED_DESC(R.string.sort_by_modified_desc),
-        MODIFIED_ASC(R.string.sort_by_modified_asc),
-        SIZE_DESC(R.string.sort_by_size_desc),
-        SIZE_ASC(R.string.sort_by_size_asc)
-    }
-
-    private companion object {
-        private const val KEY_SORT_MODE = "sort_mode"
+    private enum class FileSortMode(
+        val order: DirectorySortOrder,
+        val labelResId: Int
+    ) {
+        NAME_ASC(DirectorySortOrder.NAME_ASC, R.string.sort_by_name_asc),
+        NAME_DESC(DirectorySortOrder.NAME_DESC, R.string.sort_by_name_desc),
+        NATURAL_ASC(DirectorySortOrder.NATURAL_ASC, R.string.sort_by_natural_asc),
+        NATURAL_DESC(DirectorySortOrder.NATURAL_DESC, R.string.sort_by_natural_desc),
+        MODIFIED_DESC(DirectorySortOrder.MODIFIED_DESC, R.string.sort_by_modified_desc),
+        MODIFIED_ASC(DirectorySortOrder.MODIFIED_ASC, R.string.sort_by_modified_asc),
+        SIZE_DESC(DirectorySortOrder.SIZE_DESC, R.string.sort_by_size_desc),
+        SIZE_ASC(DirectorySortOrder.SIZE_ASC, R.string.sort_by_size_asc)
     }
 }

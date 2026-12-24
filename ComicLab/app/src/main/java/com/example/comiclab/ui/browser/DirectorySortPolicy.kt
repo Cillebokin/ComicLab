@@ -1,10 +1,13 @@
 package com.example.comiclab.ui.browser
 
+import com.example.comiclab.core.archive.ArchiveEntryLister
 import java.io.File
 import java.util.Locale
 import android.content.SharedPreferences
 
 internal enum class DirectorySortOrder {
+    NATURAL_ASC,
+    NATURAL_DESC,
     NAME_ASC,
     NAME_DESC,
     MODIFIED_ASC,
@@ -22,9 +25,12 @@ internal data class DirectorySortMetadata(
 
 internal object DirectorySortPolicy {
 
+    const val KEY_SORT_MODE = "sort_mode"
+    val DEFAULT_ORDER = DirectorySortOrder.NATURAL_ASC
+
     fun savedOrder(prefs: SharedPreferences): DirectorySortOrder =
-        DirectorySortOrder.entries.firstOrNull { it.name == prefs.getString("sort_mode", null) }
-            ?: DirectorySortOrder.NAME_ASC
+        DirectorySortOrder.entries.firstOrNull { it.name == prefs.getString(KEY_SORT_MODE, null) }
+            ?: DEFAULT_ORDER
 
     fun sort(
         files: List<File>,
@@ -42,6 +48,12 @@ internal object DirectorySortPolicy {
                 }
 
                 val valueComparison = when (order) {
+                    DirectorySortOrder.NATURAL_ASC ->
+                        compareNaturalNames(leftMetadata.name, rightMetadata.name)
+
+                    DirectorySortOrder.NATURAL_DESC ->
+                        compareNaturalNames(rightMetadata.name, leftMetadata.name)
+
                     DirectorySortOrder.NAME_ASC -> compareNames(leftMetadata.name, rightMetadata.name)
                     DirectorySortOrder.NAME_DESC -> compareNames(rightMetadata.name, leftMetadata.name)
                     DirectorySortOrder.MODIFIED_ASC ->
@@ -83,6 +95,9 @@ internal object DirectorySortPolicy {
             sizeBytes = sizeBytes
         )
     }
+
+    private fun compareNaturalNames(left: String, right: String): Int =
+        ArchiveEntryLister.naturalEntryNameComparator.compare(left, right)
 
     private fun compareNames(left: String, right: String): Int {
         return left.lowercase(Locale.ROOT).compareTo(right.lowercase(Locale.ROOT))

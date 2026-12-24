@@ -289,6 +289,8 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="classify_comics_failed">Comic classification failed</string>
     <string name="sort_by_name_asc">Name (A to Z)</string>
     <string name="sort_by_name_desc">Name (Z to A)</string>
+    <string name="sort_by_natural_asc">Natural (1 to 9)</string>
+    <string name="sort_by_natural_desc">Natural (9 to 1)</string>
     <string name="sort_by_modified_desc">Modified (newest first)</string>
     <string name="sort_by_modified_asc">Modified (oldest first)</string>
     <string name="sort_by_size_desc">Size (largest first)</string>
