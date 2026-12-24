@@ -1,10 +1,13 @@
 package com.example.comiclab.ui.browser
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.view.View
 import android.widget.AbsListView
 import android.widget.ImageView
 import android.widget.ProgressBar
+import androidx.core.content.ContextCompat
+import com.example.comiclab.R
 import com.example.comiclab.core.store.EbookProgressStore
 import com.example.comiclab.core.store.ReaderProgressStore
 import com.example.comiclab.ebook.EbookReaderProgressMapper
@@ -54,6 +57,13 @@ internal fun View.findAncestorAbsListView(): AbsListView? {
     return null
 }
 
+internal fun applyReadingProgressBarTint(progressBar: ProgressBar, completed: Boolean) {
+    val colorRes = if (completed) R.color.comiclab_progress_complete else R.color.comiclab_accent
+    progressBar.progressTintList = ColorStateList.valueOf(
+        ContextCompat.getColor(progressBar.context, colorRes)
+    )
+}
+
 internal fun bindReadingProgressBar(
     context: Context,
     file: File,
@@ -61,20 +71,25 @@ internal fun bindReadingProgressBar(
     fallbackMangaTotalCount: Int = 0
 ) {
     if (ReaderFileDetector.isEbook(file)) {
-        progressBar.max = EbookReaderProgressMapper.SLIDER_MAX
-        progressBar.progress = runCatching {
+        val max = EbookReaderProgressMapper.SLIDER_MAX
+        val progress = runCatching {
             EbookProgressStore.savedSliderProgress(context, file)
-        }.getOrDefault(0)
+        }.getOrDefault(0).coerceIn(0, max)
+        progressBar.max = max
+        progressBar.progress = progress
+        applyReadingProgressBarTint(progressBar, completed = max > 0 && progress >= max)
         return
     }
 
     val total = runCatching {
         ReaderProgressStore.savedTotalPageCount(context, file)
     }.getOrNull() ?: fallbackMangaTotalCount
-    progressBar.max = total.coerceAtLeast(1)
-    progressBar.progress = runCatching {
+    val read = runCatching {
         ReaderProgressStore.savedReadingPageCount(context, file, total)
     }.getOrDefault(0)
+    progressBar.max = total.coerceAtLeast(1)
+    progressBar.progress = read
+    applyReadingProgressBarTint(progressBar, completed = total > 0 && read >= total)
 }
 
 internal fun hideFileReadingProgressBar(progressBar: ProgressBar?) {
@@ -82,5 +97,6 @@ internal fun hideFileReadingProgressBar(progressBar: ProgressBar?) {
     progressBar.tag = null
     progressBar.max = 1
     progressBar.progress = 0
+    applyReadingProgressBarTint(progressBar, completed = false)
     progressBar.visibility = View.GONE
 }

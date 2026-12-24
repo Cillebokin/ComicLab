@@ -31,19 +31,26 @@ class MangaPreviewProgressRobolectricTest {
         controller.start().resume()
         val progress = activity.findViewById<ProgressBar>(R.id.progressReading)
         try {
+            val accentColor = activity.getColor(R.color.comiclab_accent)
+            val completeColor = activity.getColor(R.color.comiclab_progress_complete)
+
             assertEquals(0, progress.progress)
+            assertEquals(accentColor, progress.progressTintList?.defaultColor)
             ReaderProgressStore.prepareSave(activity, file, 11, 402).commit()
             assertEquals(12, progress.progress)
+            assertEquals(accentColor, progress.progressTintList?.defaultColor)
 
             controller.pause().stop()
             ReaderProgressStore.prepareSave(activity, file, 31, 0, coveredPosition = 32).commit()
             assertEquals(12, progress.progress)
             controller.restart().start().resume()
             assertEquals(33, progress.progress)
+            assertEquals(completeColor, progress.progressTintList?.defaultColor)
             assertEquals(31 to 0, ReaderProgressStore.readPositionAndOffset(activity, file))
 
             ReaderProgressStore.clearSavedReadingProgress(activity, file)
             assertEquals(0, progress.progress)
+            assertEquals(accentColor, progress.progressTintList?.defaultColor)
         } finally {
             controller.pause().stop().destroy()
             ReaderProgressStore.clearSavedReadingProgress(activity, file)

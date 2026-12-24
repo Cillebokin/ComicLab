@@ -1059,6 +1059,7 @@ internal class HomeContent(
         progressBar.max = 1
         progressBar.progress = 0
         progressBar.contentDescription = null
+        applyReadingProgressBarTint(progressBar, completed = false)
         progressTextView?.visibility = View.GONE
         progressTextView?.text = ""
 
@@ -1073,6 +1074,10 @@ internal class HomeContent(
                 progressBar.max = progress.totalPages
                 progressBar.progress = progress.readPages
                 progressBar.contentDescription = label
+                applyReadingProgressBarTint(
+                    progressBar,
+                    completed = progress.totalPages > 0 && progress.readPages >= progress.totalPages
+                )
                 progressBar.visibility = View.VISIBLE
                 progressTextView?.text = label
                 progressTextView?.visibility = View.VISIBLE
@@ -1085,6 +1090,10 @@ internal class HomeContent(
                 progressBar.max = progress.sliderMax
                 progressBar.progress = progress.sliderProgress
                 progressBar.contentDescription = label
+                applyReadingProgressBarTint(
+                    progressBar,
+                    completed = progress.sliderMax > 0 && progress.sliderProgress >= progress.sliderMax
+                )
                 progressBar.visibility = View.VISIBLE
                 progressTextView?.text = label
                 progressTextView?.visibility = View.VISIBLE
@@ -1572,6 +1581,7 @@ internal class HomeContent(
             holder.progress.max = 1
             holder.progress.progress = 0
             holder.progress.contentDescription = null
+            applyReadingProgressBarTint(holder.progress, completed = false)
             holder.itemView.setOnClickListener(null)
             holder.itemView.setOnLongClickListener(null)
             holder.itemView.contentDescription = null

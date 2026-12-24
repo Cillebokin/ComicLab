@@ -31,6 +31,7 @@ import com.example.comiclab.core.store.ReaderProgressStore
 import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.ebook.EbookReaderProgressMapper
 import com.example.comiclab.ebook.ReaderFileDetector
+import com.example.comiclab.ui.browser.applyReadingProgressBarTint
 import com.example.comiclab.ui.browser.dpToPx
 import com.example.comiclab.ui.common.InsetDividerItemDecoration
 import com.example.comiclab.ui.common.createRounded
@@ -119,13 +120,17 @@ internal fun bindOrdinaryPanelProgressBar(
     progressBar.max = 1
     progressBar.progress = 0
     progressBar.contentDescription = null
+    applyReadingProgressBarTint(progressBar, completed = false)
     if (!progressAvailable) return
 
     if (ReaderFileDetector.isEbook(file)) {
         val slider = runCatching { EbookProgressStore.savedSliderProgress(context, file) }.getOrDefault(0)
         if (slider > 0) {
-            progressBar.max = EbookReaderProgressMapper.SLIDER_MAX
-            progressBar.progress = slider.coerceAtMost(EbookReaderProgressMapper.SLIDER_MAX)
+            val max = EbookReaderProgressMapper.SLIDER_MAX
+            val clamped = slider.coerceAtMost(max)
+            progressBar.max = max
+            progressBar.progress = clamped
+            applyReadingProgressBarTint(progressBar, completed = clamped >= max)
             progressBar.visibility = View.VISIBLE
         }
         return
@@ -144,8 +149,10 @@ internal fun bindOrdinaryPanelProgressBar(
 
     val read = runCatching { ReaderProgressStore.savedReadingPageCount(context, file, total) }.getOrDefault(0)
     if (read > 0) {
+        val clamped = read.coerceAtMost(total)
         progressBar.max = total
-        progressBar.progress = read.coerceAtMost(total)
+        progressBar.progress = clamped
+        applyReadingProgressBarTint(progressBar, completed = clamped >= total)
         progressBar.visibility = View.VISIBLE
     }
 }

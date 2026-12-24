@@ -3,6 +3,7 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
     <color name="comiclab_accent">#2563EB</color>
+    <color name="comiclab_progress_complete">#16A34A</color>
     <color name="comiclab_accent_pressed">#1D4ED8</color>
     <color name="comiclab_accent_soft">#EFF6FF</color>
     <color name="comiclab_text_on_accent">#FFFFFF</color>

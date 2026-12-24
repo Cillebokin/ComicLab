@@ -27,6 +27,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import com.example.comiclab.ui.browser.applyReadingProgressBarTint
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -308,6 +309,7 @@ class MangaPreviewActivity : AppCompatActivity() {
         if (file == null || totalCount <= 0) {
             progressReading.max = 0
             progressReading.progress = 0
+            applyReadingProgressBarTint(progressReading, completed = false)
             tvReadingProgress.text = getString(R.string.preview_reading_progress, 0, 0)
             return
         }
@@ -315,6 +317,7 @@ class MangaPreviewActivity : AppCompatActivity() {
         val readCount = MangaReaderActivity.savedReadingPageCount(this, file, totalCount)
         progressReading.max = totalCount
         progressReading.progress = readCount
+        applyReadingProgressBarTint(progressReading, completed = readCount >= totalCount)
         tvReadingProgress.text = getString(R.string.preview_reading_progress, readCount, totalCount)
     }
 

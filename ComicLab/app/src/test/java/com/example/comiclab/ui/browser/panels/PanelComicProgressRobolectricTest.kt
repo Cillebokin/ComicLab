@@ -419,4 +419,45 @@ class PanelComicProgressRobolectricTest {
             cacheRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun completedProgressUsesGreenTintAndResetsToAccentOnReuseOrHide() {
+        val context = RuntimeEnvironment.getApplication()
+        val accentColor = context.getColor(com.example.comiclab.R.color.comiclab_accent)
+        val completeColor = context.getColor(com.example.comiclab.R.color.comiclab_progress_complete)
+        val comic = File.createTempFile("tint-manga", ".cbz", context.cacheDir).apply { writeBytes(byteArrayOf(1, 2)) }
+        val ebook = File.createTempFile("tint-ebook", ".epub", context.cacheDir).apply { writeText("ebook") }
+        val bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
+        try {
+            // Partial manga -> accent blue.
+            ReaderProgressStore.prepareSave(context, comic, 1, 0, totalCount = 4).commit()
+            com.example.comiclab.ui.browser.bindReadingProgressBar(context, comic, bar)
+            assertEquals(accentColor, bar.progressTintList?.defaultColor)
+
+            // Completed manga (4/4) -> green.
+            ReaderProgressStore.prepareSave(context, comic, 3, 0, totalCount = 4).commit()
+            com.example.comiclab.ui.browser.bindReadingProgressBar(context, comic, bar)
+            assertEquals(completeColor, bar.progressTintList?.defaultColor)
+
+            // Reused bar bound to partial ebook -> resets to accent blue.
+            EbookProgressStore.save(context, ebook, EbookProgress(1, 0.5f), chapterCount = 4)
+            com.example.comiclab.ui.browser.bindReadingProgressBar(context, ebook, bar)
+            assertEquals(accentColor, bar.progressTintList?.defaultColor)
+
+            // Completed ebook (100%) via ordinary panel binder -> green.
+            EbookProgressStore.save(context, ebook, EbookProgress(3, 1.0f), chapterCount = 4)
+            bindOrdinaryPanelProgressBar(context, ebook, bar, fallbackMangaTotalCount = 0, progressAvailable = true)
+            assertEquals(android.view.View.VISIBLE, bar.visibility)
+            assertEquals(completeColor, bar.progressTintList?.defaultColor)
+
+            // Hidden bar resets tint to accent blue.
+            com.example.comiclab.ui.browser.hideFileReadingProgressBar(bar)
+            assertEquals(accentColor, bar.progressTintList?.defaultColor)
+        } finally {
+            ReaderProgressStore.clearSavedReadingProgress(context, comic)
+            EbookProgressStore.clear(context, ebook)
+            comic.delete()
+            ebook.delete()
+        }
+    }
 }

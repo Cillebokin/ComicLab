@@ -1417,6 +1417,51 @@ class HomeContentRobolectricTest {
         }
     }
 
+    @Test
+    fun completedBooksUseGreenProgressTintOnHeroAndShelvesWhileInProgressUsesAccent() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val accentColor = context.getColor(R.color.comiclab_accent)
+        val completeColor = context.getColor(R.color.comiclab_progress_complete)
+        val dir = File(storageRoot, "progress_tint_books").apply { check(mkdir()) }
+        val completedManga = validComicFile(dir, "done.cbz", pages = 4)
+        val readingManga = validComicFile(dir, "reading.cbz", pages = 4)
+        val completedEbook = File(dir, "done.epub").apply { writeText("done") }
+
+        ReaderProgressStore.prepareSave(context, readingManga, 1, 0, totalCount = 4).commit()
+        ReaderProgressStore.prepareSave(context, completedManga, 3, 0, totalCount = 4).commit()
+        EbookProgressStore.save(context, completedEbook, EbookProgress(3, 1.0f), chapterCount = 4)
+
+        ReadingHistoryStore.record(context, readingManga)
+        ReadingHistoryStore.record(context, completedManga)
+        FavoriteComicStore.record(context, readingManga)
+        FavoriteComicStore.record(context, completedEbook)
+
+        withHomeHost(executor) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            val heroBar = host.rootView.findViewById<ProgressBar>(R.id.progressHomeHero)
+            val recentBar = host.rootView.findViewById<RecyclerView>(R.id.listHomeRecent)
+                .findViewHolderForAdapterPosition(0)!!.itemView.findViewById<ProgressBar>(R.id.progressHomeBook)
+            val favRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            val favReadingBar = favRv.findViewHolderForAdapterPosition(0)!!.itemView
+                .findViewById<ProgressBar>(R.id.progressHomeBook)
+            val favDoneEbookBar = favRv.findViewHolderForAdapterPosition(1)!!.itemView
+                .findViewById<ProgressBar>(R.id.progressHomeBook)
+
+            assertEquals(completeColor, heroBar.progressTintList?.defaultColor)
+            assertEquals(accentColor, recentBar.progressTintList?.defaultColor)
+            assertEquals(accentColor, favReadingBar.progressTintList?.defaultColor)
+            assertEquals(completeColor, favDoneEbookBar.progressTintList?.defaultColor)
+
+            // When Hero manga drops back to partial progress, tint resets to accent blue.
+            ReaderProgressStore.prepareSave(context, completedManga, 1, 0, totalCount = 4).commit()
+            flushExecutorAndMain(executor)
+            assertEquals(accentColor, heroBar.progressTintList?.defaultColor)
+        }
+    }
+
     private fun clickMenuRow(container: LinearLayout, label: String) {
         for (i in 0 until container.childCount) {
             val child = container.getChildAt(i) as? TextView ?: continue

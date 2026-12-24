@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="comiclab_accent">#2563EB</color>
+    <color name="comiclab_progress_complete">#22C55E</color>
     <color name="comiclab_accent_pressed">#1D4ED8</color>
     <color name="comiclab_accent_soft">#1E3A5F</color>
     <color name="comiclab_blue">#2563EB</color>
