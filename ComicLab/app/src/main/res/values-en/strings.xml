@@ -464,6 +464,7 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="reader_controls">Reader controls</string>
     <string name="volume_key_page_turn">Turn pages with volume keys</string>
     <string name="auto_hide_system_bars">Auto-hide status and navigation bars</string>
+    <string name="keep_screen_on_while_reading">Keep screen on while reading</string>
     <string name="custom_brightness">Custom brightness</string>
     <string name="brightness_percent">%1$d%%</string>
     <string name="stability_tools">Stability tools</string>

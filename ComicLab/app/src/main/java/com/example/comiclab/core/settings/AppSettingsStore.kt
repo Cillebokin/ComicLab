@@ -28,6 +28,7 @@ internal object AppSettingsStore {
     private const val KEY_VOLUME_KEY_PAGE_TURN = "volume_key_page_turn"
     private const val KEY_NEXT_MANGA_ENABLED = "next_manga_enabled"
     private const val KEY_AUTO_HIDE_SYSTEM_BARS = "auto_hide_system_bars"
+    private const val KEY_KEEP_SCREEN_ON_WHILE_READING = "keep_screen_on_while_reading"
     private const val KEY_BOOKCASE_DIRECTORIES = "bookcase_directories"
     private const val KEY_START_MARKER_ERROR_TAGS = "start_marker_error_tags"
     private const val KEY_CUSTOM_READER_BRIGHTNESS_ENABLED = "custom_reader_brightness_enabled"
@@ -178,6 +179,18 @@ internal object AppSettingsStore {
         PrefsGateway.open(context, PREFS_NAME)
             .edit()
             .putBoolean(KEY_AUTO_HIDE_SYSTEM_BARS, enabled)
+            .apply()
+    }
+
+    fun isKeepScreenOnWhileReadingEnabled(context: Context): Boolean {
+        return PrefsGateway.open(context, PREFS_NAME)
+            .getBoolean(KEY_KEEP_SCREEN_ON_WHILE_READING, false)
+    }
+
+    fun setKeepScreenOnWhileReadingEnabled(context: Context, enabled: Boolean) {
+        PrefsGateway.open(context, PREFS_NAME)
+            .edit()
+            .putBoolean(KEY_KEEP_SCREEN_ON_WHILE_READING, enabled)
             .apply()
     }
 

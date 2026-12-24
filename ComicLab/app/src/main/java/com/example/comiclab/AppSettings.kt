@@ -84,6 +84,12 @@ object AppSettings {
     fun setAutoHideSystemBarsEnabled(context: Context, enabled: Boolean) =
         AppSettingsStore.setAutoHideSystemBarsEnabled(context, enabled)
 
+    fun isKeepScreenOnWhileReadingEnabled(context: Context): Boolean =
+        AppSettingsStore.isKeepScreenOnWhileReadingEnabled(context)
+
+    fun setKeepScreenOnWhileReadingEnabled(context: Context, enabled: Boolean) =
+        AppSettingsStore.setKeepScreenOnWhileReadingEnabled(context, enabled)
+
     fun isShowFileReadingProgressEnabled(context: Context): Boolean =
         AppSettingsStore.isShowFileReadingProgressEnabled(context)
 
@@ -125,6 +131,7 @@ object AppSettings {
             volumeKeyPageTurn = isVolumeKeyPageTurnEnabled(context),
             nextMangaEnabled = isNextMangaEnabled(context),
             autoHideSystemBars = isAutoHideSystemBarsEnabled(context),
+            keepScreenOnWhileReading = isKeepScreenOnWhileReadingEnabled(context),
             startMarkerErrorTags = getStartMarkerErrorTags(context),
             customReaderBrightnessEnabled = isCustomReaderBrightnessEnabled(context),
             enhancementScale = getEnhancementScale(context),
@@ -169,6 +176,10 @@ object AppSettings {
         }
         settings.autoHideSystemBars?.let {
             setAutoHideSystemBarsEnabled(context, it)
+            appliedCount++
+        }
+        settings.keepScreenOnWhileReading?.let {
+            setKeepScreenOnWhileReadingEnabled(context, it)
             appliedCount++
         }
         settings.startMarkerErrorTags?.let {

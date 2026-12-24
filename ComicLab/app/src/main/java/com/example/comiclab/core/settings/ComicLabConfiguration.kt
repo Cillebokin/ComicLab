@@ -76,6 +76,7 @@ data class ComicLabAppSettings(
     val volumeKeyPageTurn: Boolean? = null,
     val nextMangaEnabled: Boolean? = null,
     val autoHideSystemBars: Boolean? = null,
+    val keepScreenOnWhileReading: Boolean? = null,
     val startMarkerErrorTags: String? = null,
     val customReaderBrightnessEnabled: Boolean? = null,
     val enhancementScale: Int? = null,
@@ -195,6 +196,9 @@ object ComicLabConfigurationJson {
         }
         configuration.appSettings.autoHideSystemBars?.let {
             settings.put("autoHideSystemBars", it)
+        }
+        configuration.appSettings.keepScreenOnWhileReading?.let {
+            settings.put("keepScreenOnWhileReading", it)
         }
         configuration.appSettings.startMarkerErrorTags?.let {
             settings.put("startMarkerErrorTags", it)
@@ -343,6 +347,10 @@ object ComicLabConfigurationJson {
                 autoHideSystemBars = settingsObject.optionalBoolean("autoHideSystemBars")
                     .also {
                         if (settingsObject.has("autoHideSystemBars") && it == null) skippedEntries++
+                    },
+                keepScreenOnWhileReading = settingsObject.optionalBoolean("keepScreenOnWhileReading")
+                    .also {
+                        if (settingsObject.has("keepScreenOnWhileReading") && it == null) skippedEntries++
                     },
                 startMarkerErrorTags = settingsObject.optionalString("startMarkerErrorTags")
                     .also {
@@ -535,6 +543,7 @@ object ComicLabConfigurationMerger {
             volumeKeyPageTurn = imported.volumeKeyPageTurn ?: current.volumeKeyPageTurn,
             nextMangaEnabled = imported.nextMangaEnabled ?: current.nextMangaEnabled,
             autoHideSystemBars = imported.autoHideSystemBars ?: current.autoHideSystemBars,
+            keepScreenOnWhileReading = imported.keepScreenOnWhileReading ?: current.keepScreenOnWhileReading,
             startMarkerErrorTags = imported.startMarkerErrorTags ?: current.startMarkerErrorTags,
             customReaderBrightnessEnabled = imported.customReaderBrightnessEnabled
                 ?: current.customReaderBrightnessEnabled,

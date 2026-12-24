@@ -19,6 +19,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.FrameLayout
@@ -247,6 +248,7 @@ class MangaReaderActivity : AppCompatActivity() {
             }
         }
         setContentView(R.layout.activity_manga_reader)
+        applyKeepScreenOnSetting()
         readingDirection = AppSettings.getReadingDirection(this)
         doublePageReadingEnabled = AppSettings.isDoublePageReadingEnabled(this)
         volumeKeyPageTurnEnabled = AppSettings.isVolumeKeyPageTurnEnabled(this)
@@ -361,6 +363,7 @@ class MangaReaderActivity : AppCompatActivity() {
         updateReaderModeButtons()
         readerControlsController.setAutoHideSystemBarsEnabled(autoHideSystemBarsEnabled)
         updateReaderGestureExclusionRects()
+        applyKeepScreenOnSetting()
         applyReaderBrightnessSetting()
         updateBrightnessControls()
     }
@@ -2346,6 +2349,14 @@ class MangaReaderActivity : AppCompatActivity() {
     private fun updateBrightnessControls() {
         if (::readerBrightnessController.isInitialized) {
             readerBrightnessController.updateControls()
+        }
+    }
+
+    private fun applyKeepScreenOnSetting() {
+        if (AppSettings.isKeepScreenOnWhileReadingEnabled(this)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

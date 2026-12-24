@@ -168,6 +168,15 @@
                 android:textColor="@color/comiclab_text_secondary"
                 android:textSize="@dimen/text_body" />
             <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/switchKeepScreenOnWhileReading"
+                style="@style/Widget.ComicLab.Switch"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:gravity="center_vertical"
+                android:text="@string/keep_screen_on_while_reading"
+                android:textColor="@color/comiclab_text_secondary"
+                android:textSize="@dimen/text_body" />
+            <androidx.appcompat.widget.SwitchCompat
                 android:id="@+id/switchNextManga"
                 style="@style/Widget.ComicLab.Switch"
                 android:layout_width="match_parent"

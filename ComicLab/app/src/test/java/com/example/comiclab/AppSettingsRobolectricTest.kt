@@ -93,6 +93,32 @@ class AppSettingsRobolectricTest {
         assertTrue(AppSettings.isShowFileReadingProgressEnabled(context))
     }
 
+    @Test fun keepScreenOnSettingDefaultsToDisabledAndSurvivesSwitchRecreationAndConfigurationImport() {
+        assertFalse(AppSettings.isKeepScreenOnWhileReadingEnabled(context))
+        org.robolectric.Robolectric.buildActivity(SettingsActivity::class.java).setup().use { controller ->
+            fun toggle() = controller.get()
+                .findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.switchKeepScreenOnWhileReading)
+            assertFalse(toggle().isChecked)
+            toggle().performClick()
+            assertTrue(AppSettings.isKeepScreenOnWhileReadingEnabled(context))
+            controller.recreate()
+            assertTrue(toggle().isChecked)
+        }
+
+        AppSettings.applySnapshot(context, ComicLabAppSettings())
+        assertTrue(AppSettings.isKeepScreenOnWhileReadingEnabled(context))
+
+        val json = com.example.comiclab.core.settings.ComicLabConfigurationJson
+        val exported = json.encode(
+            com.example.comiclab.core.settings.ComicLabConfiguration(
+                appSettings = AppSettings.snapshot(context)
+            )
+        )
+        AppSettings.setKeepScreenOnWhileReadingEnabled(context, false)
+        AppSettings.applySnapshot(context, json.decode(exported).configuration.appSettings)
+        assertTrue(AppSettings.isKeepScreenOnWhileReadingEnabled(context))
+    }
+
     @Test fun enhancementScalePersistsAndSurvivesConfigurationExport() {
         assertEquals(2, AppSettings.getEnhancementScale(context))
         AppSettings.setEnhancementScale(context, 3)

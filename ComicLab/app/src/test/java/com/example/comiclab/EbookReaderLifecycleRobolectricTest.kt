@@ -2,6 +2,7 @@ package com.example.comiclab
 
 import android.content.Intent
 import android.os.Looper
+import android.view.WindowManager
 import android.webkit.WebView
 import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.core.store.EbookProgressStore
@@ -25,6 +26,32 @@ import org.robolectric.RobolectricTestRunner
 @Config(sdk = [36])
 @LooperMode(LooperMode.Mode.PAUSED)
 class EbookReaderLifecycleRobolectricTest {
+
+    @Test
+    fun keepScreenOnSettingUpdatesWindowFlagOnCreateAndResume() {
+        val application = RuntimeEnvironment.getApplication()
+        AppSettings.setKeepScreenOnWhileReadingEnabled(application, true)
+        val controller = Robolectric.buildActivity(
+            EbookReaderActivity::class.java,
+            Intent(application, EbookReaderActivity::class.java)
+        ).create().start().resume()
+
+        try {
+            val activity = controller.get()
+            fun hasKeepScreenOn(): Boolean =
+                (activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+
+            org.junit.Assert.assertTrue(hasKeepScreenOn())
+
+            AppSettings.setKeepScreenOnWhileReadingEnabled(application, false)
+            controller.pause().resume()
+            org.junit.Assert.assertFalse(hasKeepScreenOn())
+        } finally {
+            AppSettings.setKeepScreenOnWhileReadingEnabled(application, false)
+            controller.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
 
     @Test
     fun rendererExitReleasesTheBookAndHandlesTheFailureWithoutUsingTheDeadWebView() {

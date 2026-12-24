@@ -12,6 +12,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -112,6 +113,7 @@ class EbookReaderActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_ebook_reader)
+        applyKeepScreenOnSetting()
         autoHideSystemBarsEnabled = AppSettings.isAutoHideSystemBarsEnabled(this)
 
         rootView = findViewById(R.id.main)
@@ -185,6 +187,7 @@ class EbookReaderActivity : AppCompatActivity() {
         if (!sourcePrivacy.checkAccess()) return
         autoHideSystemBarsEnabled = AppSettings.isAutoHideSystemBarsEnabled(this)
         readerControlsController.setAutoHideSystemBarsEnabled(autoHideSystemBarsEnabled)
+        applyKeepScreenOnSetting()
         applyReaderBrightnessSetting()
         updateBrightnessControls()
         if (readerControlsVisible) {
@@ -407,6 +410,14 @@ class EbookReaderActivity : AppCompatActivity() {
     private fun updateBrightnessControls() {
         if (::readerBrightnessController.isInitialized) {
             readerBrightnessController.updateControls()
+        }
+    }
+
+    private fun applyKeepScreenOnSetting() {
+        if (AppSettings.isKeepScreenOnWhileReadingEnabled(this)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 

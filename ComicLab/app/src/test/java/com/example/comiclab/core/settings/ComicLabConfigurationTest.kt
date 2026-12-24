@@ -147,6 +147,7 @@ class ComicLabConfigurationTest {
                 doublePageCoverSingle = true,
                 volumeKeyPageTurn = true,
                 autoHideSystemBars = false,
+                keepScreenOnWhileReading = true,
                 startMarkerErrorTags = "中;汉",
                 showFileReadingProgress = true,
                 customReaderBrightnessEnabled = true,

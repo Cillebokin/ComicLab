@@ -112,6 +112,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var switchVolumeKeyPageTurn: SwitchCompat
     private lateinit var switchNextManga: SwitchCompat
     private lateinit var switchAutoHideSystemBars: SwitchCompat
+    private lateinit var switchKeepScreenOnWhileReading: SwitchCompat
     private lateinit var switchCustomReaderBrightness: SwitchCompat
     private lateinit var sliderSettingsReaderBrightness: SeekBar
     private lateinit var tvSettingsBrightnessValue: TextView
@@ -260,6 +261,7 @@ class SettingsActivity : AppCompatActivity() {
         switchVolumeKeyPageTurn = findViewById(R.id.switchVolumeKeyPageTurn)
         switchNextManga = findViewById(R.id.switchNextManga)
         switchAutoHideSystemBars = findViewById(R.id.switchAutoHideSystemBars)
+        switchKeepScreenOnWhileReading = findViewById(R.id.switchKeepScreenOnWhileReading)
         switchCustomReaderBrightness = findViewById(R.id.switchCustomReaderBrightness)
         sliderSettingsReaderBrightness = findViewById(R.id.sliderSettingsReaderBrightness)
         tvSettingsBrightnessValue = findViewById(R.id.tvSettingsBrightnessValue)
@@ -295,6 +297,7 @@ class SettingsActivity : AppCompatActivity() {
             AppSettings.setNextMangaEnabled(this, enabled)
         }
         bindAutoHideSystemBars()
+        bindKeepScreenOnWhileReading()
         bindCustomReaderBrightness()
         bindDebugTools()
         bindConfigurationManagement()
@@ -1362,6 +1365,13 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun bindKeepScreenOnWhileReading() {
+        switchKeepScreenOnWhileReading.isChecked = AppSettings.isKeepScreenOnWhileReadingEnabled(this)
+        switchKeepScreenOnWhileReading.setOnCheckedChangeListener { _, isChecked ->
+            AppSettings.setKeepScreenOnWhileReadingEnabled(this, isChecked)
+        }
+    }
+
     private fun bindCustomReaderBrightness() {
         sliderSettingsReaderBrightness.min = AppSettings.MIN_READER_BRIGHTNESS
         sliderSettingsReaderBrightness.max = AppSettings.MAX_READER_BRIGHTNESS
@@ -1602,6 +1612,7 @@ class SettingsActivity : AppCompatActivity() {
         switchVolumeKeyPageTurn.isChecked = AppSettings.isVolumeKeyPageTurnEnabled(this)
         switchNextManga.isChecked = AppSettings.isNextMangaEnabled(this)
         switchAutoHideSystemBars.isChecked = AppSettings.isAutoHideSystemBarsEnabled(this)
+        switchKeepScreenOnWhileReading.isChecked = AppSettings.isKeepScreenOnWhileReadingEnabled(this)
         updateBrightnessControls()
     }
 
