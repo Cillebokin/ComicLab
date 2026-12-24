@@ -646,14 +646,14 @@ class ComicLabConfigurationStoreRobolectricTest {
         val root = tempDirectory("comiclab-count-limits")
         try {
             val files = (0..101).map { File(root, "$it.cbz").apply { writeText("comic") } }
-            val directories = (0..21).map { File(root, "shelf-$it").apply { mkdir() } }
+            val directories = (0..101).map { File(root, "shelf-$it").apply { mkdir() } }
             val result = ComicLabConfigurationStore.importAndMerge(context, ComicLabConfiguration(
                 favoriteComics = files.mapIndexed { index, f -> ComicLabFavoriteComic(f.absolutePath, index + 1L, f.length(), f.lastModified()) },
                 favoritePaths = directories.mapIndexed { index, f -> ComicLabFavoritePath(f.absolutePath, index + 1L) },
-                readingHistory = files.take(32).mapIndexed { index, f -> ComicLabHistoryEntry(f.absolutePath, index + 1L, f.length(), f.lastModified()) }
+                readingHistory = files.mapIndexed { index, f -> ComicLabHistoryEntry(f.absolutePath, index + 1L, f.length(), f.lastModified()) }
             ), initiallySkippedEntries = 3)
             val retained = FavoriteComicStore.items(context).size + FavoritePathStore.items(context).size + ReadingHistoryStore.items(context).size
-            assertEquals(150, retained)
+            assertEquals(300, retained)
             assertEquals(retained, result.restoredEntries)
             assertEquals(9, result.skippedEntries)
         } finally { root.deleteRecursively() }
@@ -667,12 +667,12 @@ class ComicLabConfigurationStoreRobolectricTest {
                 val file = File(root, "local-$index.cbz").apply { writeText("comic") }
                 FavoriteComicStore.Item(file, 1000L + index, 5L, 10L)
             }
-            val paths = List(20) { index ->
+            val paths = List(100) { index ->
                 val directory = File(root, "local-shelf-$index").apply { mkdir() }
                 FavoritePathStore.Item(directory, 1000L + index)
             }
             assertEquals(100, FavoriteComicStore.merge(context, comics))
-            assertEquals(20, FavoritePathStore.merge(context, paths))
+            assertEquals(100, FavoritePathStore.merge(context, paths))
             val oldComic = File(root, "old.cbz").apply { writeText("comic") }
             val oldPath = File(root, "old-shelf").apply { mkdir() }
 
@@ -696,7 +696,7 @@ class ComicLabConfigurationStoreRobolectricTest {
                 val file = File(root, "local-$index.cbz").apply { writeText("comic") }
                 FavoriteComicStore.Item(file, 1000L + index, 5L, 10L)
             }
-            val paths = List(19) { index ->
+            val paths = List(99) { index ->
                 val directory = File(root, "local-shelf-$index").apply { mkdir() }
                 FavoritePathStore.Item(directory, 1000L + index)
             }
@@ -1252,7 +1252,7 @@ class ComicLabConfigurationStoreRobolectricTest {
     fun olderNewHistoryOutsideFinalWindowIsCountedAsSkipped() {
         val root = tempDirectory("comiclab-count-history-window")
         try {
-            val current = (0 until 30).map { File(root, "current-$it.cbz").apply { writeText("comic") } }
+            val current = (0 until 100).map { File(root, "current-$it.cbz").apply { writeText("comic") } }
             ReadingHistoryStore.merge(context, current.mapIndexed { index, f -> ReadingHistoryStore.Item(f, 1000L + index, 5L, 1L) })
             val imported = File(root, "old.cbz").apply { writeText("comic") }
             val result = ComicLabConfigurationStore.importAndMerge(context, ComicLabConfiguration(

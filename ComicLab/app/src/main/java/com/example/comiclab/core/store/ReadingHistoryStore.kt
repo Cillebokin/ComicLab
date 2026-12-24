@@ -111,16 +111,30 @@ object ReadingHistoryStore {
         context: Context,
         target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
         expectedLastReadAt: Long
-    ): Boolean {
-        val storedItems = readStoredItems(context) ?: return false
-        if (storedItems.size > MAX_HISTORY_COUNT) return false
-        val path = target.file.absolutePath
-        if (storedItems.none { it.path == path && it.lastReadAt == expectedLastReadAt }) return false
-        if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, target)) return false
-        val updatedItems = storedItems.filterNot { it.path == path && it.lastReadAt == expectedLastReadAt }
+    ): Boolean = removeOrdinaryItems(context, listOf(target to expectedLastReadAt)).isNotEmpty()
+
+    @Synchronized
+    internal fun removeOrdinaryItems(
+        context: Context,
+        requests: Collection<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>
+    ): Set<Pair<String, Long>> {
+        if (requests.isEmpty()) return emptySet()
+        val storedItems = readStoredItems(context) ?: return emptySet()
+        if (storedItems.size > MAX_HISTORY_COUNT) return emptySet()
+        val storedKeys = storedItems.mapTo(HashSet()) { it.path to it.lastReadAt }
+        val removableKeys = HashSet<Pair<String, Long>>()
+        for ((target, expectedLastReadAt) in requests) {
+            val key = target.file.absolutePath to expectedLastReadAt
+            if (key in storedKeys && PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, target)) {
+                removableKeys.add(key)
+            }
+        }
+        if (removableKeys.isEmpty()) return emptySet()
+        val updatedItems = storedItems.filterNot { (it.path to it.lastReadAt) in removableKeys }
         saveStoredItems(context, updatedItems, storedItems)
-        val verified = readStoredItems(context) ?: return false
-        return verified.none { it.path == path && it.lastReadAt == expectedLastReadAt }
+        val verified = readStoredItems(context) ?: return emptySet()
+        val remainingKeys = verified.mapTo(HashSet()) { it.path to it.lastReadAt }
+        return removableKeys.filterNotTo(HashSet()) { it in remainingKeys }
     }
 
     @Synchronized
@@ -256,5 +270,5 @@ object ReadingHistoryStore {
     private const val FIELD_LAST_READ_AT = "lastReadAt"
     private const val FIELD_FILE_SIZE = "fileSize"
     private const val FIELD_MODIFIED_AT = "modifiedAt"
-    private const val MAX_HISTORY_COUNT = 30
+    private const val MAX_HISTORY_COUNT = 100
 }

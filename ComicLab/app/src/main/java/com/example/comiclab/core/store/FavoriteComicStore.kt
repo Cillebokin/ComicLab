@@ -126,27 +126,44 @@ object FavoriteComicStore {
         context: Context,
         target: PrivacyAccessGuard.OrdinaryBookRemovalTarget,
         expectedAddedAt: Long
-    ): Boolean {
-        val storedItems = readStoredItems(context) ?: return false
-        if (storedItems.size > MAX_FAVORITE_COMIC_COUNT) return false
-        val path = target.file.absolutePath
-        if (storedItems.none { it.path == path && it.addedAt == expectedAddedAt }) return false
-        if (!PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, target)) return false
-        val updatedItems = storedItems.filterNot { it.path == path && it.addedAt == expectedAddedAt }
+    ): Boolean = removeOrdinaryItems(context, listOf(target to expectedAddedAt)).isNotEmpty()
+
+    @Synchronized
+    internal fun removeOrdinaryItems(
+        context: Context,
+        requests: Collection<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>
+    ): Set<Pair<String, Long>> {
+        if (requests.isEmpty()) return emptySet()
+        val storedItems = readStoredItems(context) ?: return emptySet()
+        if (storedItems.size > MAX_FAVORITE_COMIC_COUNT) return emptySet()
+        val storedKeys = storedItems.mapTo(HashSet()) { it.path to it.addedAt }
+        val removableKeys = HashSet<Pair<String, Long>>()
+        for ((target, expectedAddedAt) in requests) {
+            val key = target.file.absolutePath to expectedAddedAt
+            if (key in storedKeys && PrivacyAccessGuard.verifyOrdinaryBookForRemoval(context, target)) {
+                removableKeys.add(key)
+            }
+        }
+        if (removableKeys.isEmpty()) return emptySet()
+        val updatedItems = storedItems.filterNot { (it.path to it.addedAt) in removableKeys }
         if (updatedItems.isEmpty()) {
             clear(context)
         } else {
             saveStoredItems(context, updatedItems)
         }
-        val verified = readStoredItems(context) ?: return false
-        return verified.none { it.path == path && it.addedAt == expectedAddedAt }
+        val verified = readStoredItems(context) ?: return emptySet()
+        val remainingKeys = verified.mapTo(HashSet()) { it.path to it.addedAt }
+        return removableKeys.filterNotTo(HashSet()) { it in remainingKeys }
     }
 
     fun isFavorite(context: Context, file: File): Boolean {
         return file.isFile &&
             ReaderFileDetector.isSupported(file) &&
-            favoriteFilePaths(context).contains(file.absolutePath)
+            storedFilePaths(context).contains(file.absolutePath)
     }
+
+    internal fun storedFilePaths(context: Context): Set<String> =
+        readStoredItems(context).orEmpty().mapTo(HashSet()) { it.path }
 
     internal fun favoriteState(context: Context, file: File): Boolean? =
         readStoredItems(context)?.any { it.path == file.absolutePath }

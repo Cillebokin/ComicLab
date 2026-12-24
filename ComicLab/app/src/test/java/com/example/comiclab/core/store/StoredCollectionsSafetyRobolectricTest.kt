@@ -33,8 +33,8 @@ import org.robolectric.shadows.ShadowEnvironment
 class StoredCollectionsSafetyRobolectricTest(private val kind: Kind) {
     enum class Kind(val preferences: String, val key: String, val limit: Int) {
         COMICS("favorite_comic_prefs", "favorite_comics", 100),
-        PATHS("favorite_path_prefs", "favorite_paths", 20),
-        HISTORY("reading_history_prefs", "reading_history", 30)
+        PATHS("favorite_path_prefs", "favorite_paths", 100),
+        HISTORY("reading_history_prefs", "reading_history", 100)
     }
 
     companion object {
@@ -614,5 +614,93 @@ class StoredCollectionsSafetyRobolectricTest(private val kind: Kind) {
             assertFalse(PrivacyAccessGuard.isOrdinaryLocalDirectoryPath(context, outDirLink))
             assertNull(PrivacyAccessGuard.resolveOrdinaryLocalDirectory(context, outDirLink))
         }
+    }
+
+    @Test fun batchOrdinaryRemovalDeletesOnlyValidOrdinaryItemsAndPreservesPrivateOrInvalidOnes() {
+        val storageRoot = temporaryFolder.newFolder("batch_ordinary_storage")
+        ShadowEnvironment.setExternalStorageDirectory(storageRoot.toPath())
+        val ordinaryDir = File(storageRoot, "ordinary").apply { check(mkdirs()) }
+        val privateDir = File(storageRoot, "private").apply { check(mkdirs()) }
+        assertTrue(PrivacyStore.addPrivacyDirectory(context, privateDir))
+
+        val first = target(ordinaryDir, "batch-1")
+        val second = target(ordinaryDir, "batch-2")
+        val third = target(ordinaryDir, "batch-3")
+        val privateItem = target(privateDir, "secret")
+        seed(json(first, second, third, privateItem))
+
+        when (kind) {
+            Kind.COMICS -> {
+                assertEquals(
+                    setOf(first.absolutePath, second.absolutePath, third.absolutePath, privateItem.absolutePath),
+                    FavoriteComicStore.storedFilePaths(context)
+                )
+                assertTrue(FavoriteComicStore.isFavorite(context, first))
+            }
+            Kind.PATHS -> {
+                assertEquals(
+                    setOf(first.absolutePath, second.absolutePath, third.absolutePath, privateItem.absolutePath),
+                    FavoritePathStore.storedDirectoryPaths(context)
+                )
+                assertTrue(FavoritePathStore.isFavorite(context, first))
+            }
+            Kind.HISTORY -> Unit
+        }
+
+        // Batch remove first (valid), second (valid), third (wrong timestamp), privateItem (private).
+        val removed = when (kind) {
+            Kind.PATHS -> {
+                val reqs = listOf(
+                    PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(first, first.canonicalFile) to 100L,
+                    PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(second, second.canonicalFile) to 101L,
+                    PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(third, third.canonicalFile) to 999L,
+                    PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(privateItem, privateItem.canonicalFile) to 103L
+                )
+                FavoritePathStore.removeOrdinaryItems(context, reqs)
+            }
+            Kind.COMICS -> {
+                val reqs = listOf(
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        first, first.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(first))
+                    ) to 100L,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        second, second.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(second))
+                    ) to 101L,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        third, third.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(third))
+                    ) to 999L,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        privateItem, privateItem.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(privateItem))
+                    ) to 103L
+                )
+                FavoriteComicStore.removeOrdinaryItems(context, reqs)
+            }
+            Kind.HISTORY -> {
+                val reqs = listOf(
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        first, first.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(first))
+                    ) to 200L,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        second, second.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(second))
+                    ) to 201L,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        third, third.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(third))
+                    ) to 999L,
+                    PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+                        privateItem, privateItem.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(privateItem))
+                    ) to 203L
+                )
+                ReadingHistoryStore.removeOrdinaryItems(context, reqs)
+            }
+        }
+
+        val expectedFirstTs = if (kind == Kind.HISTORY) 200L else 100L
+        val expectedSecondTs = if (kind == Kind.HISTORY) 201L else 101L
+        assertEquals(setOf(first.absolutePath to expectedFirstTs, second.absolutePath to expectedSecondTs), removed)
+        val remaining = JSONArray(raw())
+        assertEquals(
+            listOf(third.absolutePath, privateItem.absolutePath),
+            (0 until remaining.length()).map { remaining.getJSONObject(it).getString("path") }
+        )
     }
 }

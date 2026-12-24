@@ -95,8 +95,8 @@ class FileListAdapter(
     private var pendingFullListRefresh = false
     private val pendingCollectionRefreshKeys = mutableSetOf<String>()
     private val archiveCoverTasks = BoundedKeyedTaskQueue(ARCHIVE_COVER_THREAD_COUNT)
-    private var favoriteComicPaths = FavoriteComicStore.favoriteFilePaths(context)
-    private var favoriteDirectoryPaths = FavoritePathStore.favoriteDirectoryPaths(context)
+    private var favoriteComicPaths = FavoriteComicStore.storedFilePaths(context)
+    private var favoriteDirectoryPaths = FavoritePathStore.storedDirectoryPaths(context)
     @Volatile
     private var closed = false
 
@@ -245,8 +245,8 @@ class FileListAdapter(
     }
 
     private fun refreshFavoriteMarkerCache() {
-        favoriteComicPaths = FavoriteComicStore.favoriteFilePaths(context)
-        favoriteDirectoryPaths = FavoritePathStore.favoriteDirectoryPaths(context)
+        favoriteComicPaths = FavoriteComicStore.storedFilePaths(context)
+        favoriteDirectoryPaths = FavoritePathStore.storedDirectoryPaths(context)
     }
 
     private fun getItemLayoutResId(file: File?): Int {

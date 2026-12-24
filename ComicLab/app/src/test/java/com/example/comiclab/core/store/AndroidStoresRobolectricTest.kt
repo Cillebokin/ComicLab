@@ -212,13 +212,13 @@ class AndroidStoresRobolectricTest {
     fun readingHistoryStoreCapsLegacyEntriesWhenWriting() {
         val root = tempDirectory("comiclab-reading-history-limit")
         try {
-            val legacyFiles = (0 until 30).map { index -> comicFile(root, "legacy-$index.cbz") }
+            val legacyFiles = (0 until 100).map { index -> comicFile(root, "legacy-$index.cbz") }
             val legacyRows = JSONArray()
             legacyFiles.forEachIndexed { index, file ->
                 legacyRows.put(
                     JSONObject()
                         .put("path", file.absolutePath)
-                        .put("lastReadAt", (30 - index).toLong())
+                        .put("lastReadAt", (100 - index).toLong())
                         .put("fileSize", file.length())
                         .put("modifiedAt", file.lastModified())
                 )
@@ -231,11 +231,11 @@ class AndroidStoresRobolectricTest {
             ReadingHistoryStore.record(context, newest)
 
             val updated = ReadingHistoryStore.items(context)
-            assertEquals(30, updated.size)
+            assertEquals(100, updated.size)
             assertEquals(newest, updated.first().file)
-            assertEquals(legacyFiles.take(29), updated.drop(1).map { it.file })
+            assertEquals(legacyFiles.take(99), updated.drop(1).map { it.file })
             val persistedRows = JSONArray(preferences.getString("reading_history", null))
-            assertEquals(30, persistedRows.length())
+            assertEquals(100, persistedRows.length())
             assertEquals("reading_history", preferences.all.keys.single())
         } finally {
             root.deleteRecursively()
@@ -281,17 +281,17 @@ class AndroidStoresRobolectricTest {
             assertEquals(FavoritePathStore.RecordResult.ADDED, FavoritePathStore.record(context, first))
             assertEquals(FavoritePathStore.RecordResult.ALREADY_EXISTS, FavoritePathStore.record(context, first))
 
-            val remaining = (2..20).map { File(root, "folder-$it").apply { mkdirs() } }
+            val remaining = (2..100).map { File(root, "folder-$it").apply { mkdirs() } }
             remaining.forEach {
                 assertEquals(FavoritePathStore.RecordResult.ADDED, FavoritePathStore.record(context, it))
             }
             val overflow = File(root, "folder-overflow").apply { mkdirs() }
             assertEquals(FavoritePathStore.RecordResult.LIMIT_REACHED, FavoritePathStore.record(context, overflow))
-            assertEquals(20, FavoritePathStore.items(context).size)
+            assertEquals(100, FavoritePathStore.items(context).size)
 
             assertTrue(first.delete())
             assertFalse(FavoritePathStore.isFavorite(context, first))
-            assertEquals(19, FavoritePathStore.items(context).size)
+            assertEquals(99, FavoritePathStore.items(context).size)
         } finally {
             root.deleteRecursively()
         }

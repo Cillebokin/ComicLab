@@ -496,7 +496,7 @@ class HomeContentRobolectricTest {
             writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04))
             NasCachedArchiveStore.prepareForReading(context, this, share, nasEntry, downloaded = true)
         }
-        val historyBooks = (1..29).map { idx ->
+        val historyBooks = (1..99).map { idx ->
             validComicFile(ordinaryDir, "h_$idx.cbz", pages = 2).also { ReadingHistoryStore.record(context, it) }
         }
         ReadingHistoryStore.record(context, missingNas)
@@ -507,12 +507,12 @@ class HomeContentRobolectricTest {
             validComicFile(ordinaryDir, "f_$idx.cbz", pages = 2).also { FavoriteComicStore.record(context, it) }
         } + File(ordinaryDir, "novel.txt").apply { writeText("hello") }.also { FavoriteComicStore.record(context, it) }
 
-        // 20 ordinary favorite paths where first two share the same folder name under parentOne / parentTwo.
+        // 100 ordinary favorite paths where first two share the same folder name under parentOne / parentTwo.
         val parentOne = File(storageRoot, "parentOne").apply { check(mkdir()) }
         val parentTwo = File(storageRoot, "parentTwo").apply { check(mkdir()) }
         val dupOne = File(parentOne, "SameName").apply { check(mkdir()) }
         val dupTwo = File(parentTwo, "SameName").apply { check(mkdir()) }
-        val pathDirs = listOf(dupOne, dupTwo) + (3..20).map { idx ->
+        val pathDirs = listOf(dupOne, dupTwo) + (3..100).map { idx ->
             File(storageRoot, "folder_$idx").apply { check(mkdir()) }
         }
         pathDirs.forEach { FavoritePathStore.record(context, it) }
@@ -528,7 +528,7 @@ class HomeContentRobolectricTest {
             assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
 
             val recentRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeRecent)
-            assertEquals(29, recentRv.adapter!!.itemCount)
+            assertEquals(99, recentRv.adapter!!.itemCount)
             val favRv = host.rootView.findViewById<RecyclerView>(R.id.listHomeFavorites)
             assertEquals(100, favRv.adapter!!.itemCount)
 
@@ -546,7 +546,7 @@ class HomeContentRobolectricTest {
             callbacksMax.openedBooks.clear()
 
             val paths = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
-            assertEquals(20, paths.adapter!!.itemCount)
+            assertEquals(100, paths.adapter!!.itemCount)
             fun pathAt(index: Int) = paths.findViewHolderForAdapterPosition(index)!!.itemView
             val gap = context.resources.getDimensionPixelSize(R.dimen.space_sm)
             assertEquals(pathAt(0).left, pathAt(1).left)
@@ -565,16 +565,17 @@ class HomeContentRobolectricTest {
             assertEquals(android.text.TextUtils.TruncateAt.MIDDLE, pathAt(2).findViewById<TextView>(R.id.tvHomePathName).ellipsize)
             pathAt(2).performClick()
             assertEquals(pathDirs[2], callbacksMax.openedPaths.last().item.directory)
-            paths.scrollBy(paths.width * 20, 0)
-            pathAt(19).performClick()
+            paths.scrollToPosition(99)
+            host.layoutRoot()
+            pathAt(99).performClick()
             assertEquals(pathDirs.last(), callbacksMax.openedPaths.last().item.directory)
 
             host.rootView.findViewById<View>(R.id.btnHomeRecentAll).performClick()
             host.rootView.findViewById<View>(R.id.btnHomeFavoritesAll).performClick()
             host.rootView.findViewById<View>(R.id.btnHomePathsAll).performClick()
-            assertEquals(30, callbacksMax.allHistoryCalls.single().size)
+            assertEquals(100, callbacksMax.allHistoryCalls.single().size)
             assertEquals(100, callbacksMax.allFavoritesCalls.single().size)
-            assertEquals(20, callbacksMax.allPathsCalls.single().size)
+            assertEquals(100, callbacksMax.allPathsCalls.single().size)
 
             // Now mix private items while PrivacySessionManager.isUnlocked == true: private items must still be hidden everywhere!
             val hiddenDir = File(storageRoot, "hidden_vault").apply { check(mkdir()) }
@@ -598,7 +599,7 @@ class HomeContentRobolectricTest {
             host.layoutRoot()
 
             assertEquals("nas_missing", host.rootView.findViewById<TextView>(R.id.tvHomeHeroTitle).text.toString())
-            assertEquals(28, recentRv.adapter!!.itemCount)
+            assertEquals(98, recentRv.adapter!!.itemCount)
             assertEquals(1, favRv.adapter!!.itemCount)
             assertEquals(1, paths.adapter!!.itemCount)
             assertFalse(paths.canScrollHorizontally(1))

@@ -405,8 +405,8 @@ internal class SidePanelController(
                             targets = ordinaryTargets,
                             itemFile = { it.file },
                             itemTimestamp = { it.lastReadAt },
-                            removeFromStore = { target, ts ->
-                                ReadingHistoryStore.removeOrdinaryItem(activity, target, ts)
+                            removeBatchFromStore = { requests ->
+                                ReadingHistoryStore.removeOrdinaryItems(activity, requests)
                             },
                             verifyGoneFromStore = { removed ->
                                 val removedPaths = removed.mapTo(mutableSetOf()) { it.file.absolutePath }
@@ -430,7 +430,10 @@ internal class SidePanelController(
                         }
                     } else if (epoch == PrivacySessionManager.sessionEpoch) {
                         if (PrivacySessionManager.isUnlocked) ReadingHistoryStore.clear(activity)
-                        else historyItems.filter { isAuthorized(epoch, it.file) }.forEach { ReadingHistoryStore.remove(activity, it.file) }
+                        else ReadingHistoryStore.removeFiles(
+                            activity,
+                            historyItems.filter { isAuthorized(epoch, it.file) }.mapTo(HashSet()) { it.file.absolutePath }
+                        )
                         historyAdapter.clearItems()
                     }
                 }
@@ -599,6 +602,7 @@ internal class SidePanelController(
                         }
                         val snapshot = favoriteItems.toList()
                         var allRemoved = true
+                        val requests = mutableListOf<Pair<PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget, Long>>()
                         for (item in snapshot) {
                             val key = item.directory.absolutePath
                             val target = ordinaryTargets[key]
@@ -606,7 +610,12 @@ internal class SidePanelController(
                                 allRemoved = false
                                 continue
                             }
-                            if (FavoritePathStore.removeOrdinaryItem(activity, target, item.addedAt)) {
+                            requests.add(target to item.addedAt)
+                        }
+                        val removedKeys = FavoritePathStore.removeOrdinaryItems(activity, requests)
+                        for (item in snapshot) {
+                            val key = item.directory.absolutePath
+                            if ((key to item.addedAt) in removedKeys) {
                                 ordinaryTargets.remove(key)
                             } else {
                                 allRemoved = false
@@ -634,8 +643,12 @@ internal class SidePanelController(
                         }
                     } else if (epoch == PrivacySessionManager.sessionEpoch) {
                         if (PrivacySessionManager.isUnlocked) FavoritePathStore.clear(activity)
-                        else favoriteItems.filter { PrivacyAccessGuard.canAccessPath(activity, it.directory.path) }
-                            .forEach { FavoritePathStore.remove(activity, it.directory) }
+                        else FavoritePathStore.removeDirectories(
+                            activity,
+                            favoriteItems
+                                .filter { PrivacyAccessGuard.canAccessPath(activity, it.directory.path) }
+                                .mapTo(HashSet()) { it.directory.absolutePath }
+                        )
                         adapter.clearItems()
                         onListChanged()
                     }
@@ -842,8 +855,8 @@ internal class SidePanelController(
                             targets = ordinaryTargets,
                             itemFile = { it.file },
                             itemTimestamp = { it.addedAt },
-                            removeFromStore = { target, ts ->
-                                FavoriteComicStore.removeOrdinaryItem(activity, target, ts)
+                            removeBatchFromStore = { requests ->
+                                FavoriteComicStore.removeOrdinaryItems(activity, requests)
                             },
                             verifyGoneFromStore = { removed ->
                                 val removedPaths = removed.mapTo(mutableSetOf()) { it.file.absolutePath }
@@ -867,7 +880,10 @@ internal class SidePanelController(
                         }
                     } else if (epoch == PrivacySessionManager.sessionEpoch) {
                         if (PrivacySessionManager.isUnlocked) FavoriteComicStore.clear(activity)
-                        else favoriteItems.filter { isAuthorized(epoch, it.file) }.forEach { FavoriteComicStore.remove(activity, it.file) }
+                        else FavoriteComicStore.removeFiles(
+                            activity,
+                            favoriteItems.filter { isAuthorized(epoch, it.file) }.mapTo(HashSet()) { it.file.absolutePath }
+                        )
                         adapter.clearItems()
                         onListChanged()
                     }
@@ -888,10 +904,11 @@ internal class SidePanelController(
         targets: MutableMap<String, PrivacyAccessGuard.OrdinaryBookRemovalTarget>,
         itemFile: (T) -> File,
         itemTimestamp: (T) -> Long,
-        removeFromStore: (PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long) -> Boolean,
+        removeBatchFromStore: (List<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>) -> Set<Pair<String, Long>>,
         verifyGoneFromStore: (List<T>) -> Boolean
     ): Boolean {
         var allRemoved = true
+        val requests = mutableListOf<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>()
         for (item in items) {
             val key = itemFile(item).absolutePath
             val target = targets[key]
@@ -899,7 +916,12 @@ internal class SidePanelController(
                 allRemoved = false
                 continue
             }
-            if (removeFromStore(target, itemTimestamp(item))) {
+            requests.add(target to itemTimestamp(item))
+        }
+        val removedKeys = removeBatchFromStore(requests)
+        for (item in items) {
+            val key = itemFile(item).absolutePath
+            if ((key to itemTimestamp(item)) in removedKeys) {
                 targets.remove(key)
             } else {
                 allRemoved = false
