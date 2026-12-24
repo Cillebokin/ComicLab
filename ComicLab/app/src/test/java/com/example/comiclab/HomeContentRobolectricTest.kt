@@ -1310,6 +1310,113 @@ class HomeContentRobolectricTest {
         }
     }
 
+    @Test
+    fun longPressOnFavoritePathRemovesOrdinaryItemReusesSafelyAndHandlesFailures() {
+        val executor = Executors.newSingleThreadExecutor().also { createdExecutors.add(it) }
+        val dirA = File(storageRoot, "path_a").apply { check(mkdir()) }
+        val dirB = File(storageRoot, "path_b").apply { check(mkdir()) }
+        val dirC = File(storageRoot, "path_c").apply { check(mkdir()) }
+        val book = File(storageRoot, "keep_book.txt").apply { writeText("keep") }
+        FavoritePathStore.record(context, dirA)
+        FavoritePathStore.record(context, dirB)
+        FavoritePathStore.record(context, dirC)
+        FavoriteComicStore.record(context, book)
+
+        val callbacks = RecordingCallbacks()
+        withHomeHost(executor, callbacks) { host ->
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            val pathsRv = host.rootView.findViewById<RecyclerView>(R.id.listHomePaths)
+            fun pathCard(index: Int) = pathsRv.findViewHolderForAdapterPosition(index)!!.itemView
+
+            // 1. Long press consumes event without opening path, opens menu, and removes only dirA.
+            assertTrue(pathCard(0).performLongClick())
+            assertTrue(callbacks.openedPaths.isEmpty())
+            var menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            assertTrue(menuPopup.isShowing)
+            assertEquals(1, (menuPopup.contentView as LinearLayout).childCount)
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_favorite))
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertEquals(listOf(dirB, dirC), FavoritePathStore.items(context).map { it.directory })
+            assertEquals(listOf(book), FavoriteComicStore.items(context).map { it.file })
+            assertEquals(1, callbacks.ordinaryDataChangedCount)
+            assertEquals(2, pathsRv.adapter!!.itemCount)
+
+            // 2. onHide -> onShow reuses PathAdapter holders: long press ignored before snapshot finishes, works after.
+            val reusedCard = pathCard(0)
+            host.home.onHide()
+            host.home.onShow()
+            assertTrue(reusedCard.performLongClick())
+            assertFalse(menuPopup.isShowing)
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertTrue(reusedCard.performLongClick())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            assertTrue(menuPopup.isShowing)
+
+            // 3. onHide dismisses open path context menu cleanly.
+            host.home.onHide()
+            assertFalse(menuPopup.isShowing)
+            host.home.onShow()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            // 4. Target invalidated (marked private) before confirming menu click -> rejects removal and refreshes.
+            assertTrue(pathCard(0).performLongClick())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            assertTrue(PrivacyStore.addPrivacyDirectory(context, dirB))
+            ShadowToast.reset()
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_favorite))
+            assertEquals(context.getString(R.string.home_item_removed_retry), ShadowToast.getTextOfLatestToast())
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertEquals(listOf(dirB, dirC), FavoritePathStore.items(context).map { it.directory })
+            assertEquals(1, pathsRv.adapter!!.itemCount)
+            assertEquals(1, callbacks.ordinaryDataChangedCount)
+
+            // 5. Corrupt favorite_path_prefs before confirming removal -> shows failure Toast, switches to error, preserves prefs.
+            assertTrue(pathCard(0).performLongClick())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            context.getSharedPreferences("favorite_path_prefs", Context.MODE_PRIVATE)
+                .edit().putString("favorite_paths", "{corrupt").commit()
+            ShadowToast.reset()
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_favorite))
+            assertEquals(context.getString(R.string.home_remove_failed), ShadowToast.getTextOfLatestToast())
+            flushExecutorAndMain(executor)
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomePathsError).visibility)
+            assertEquals("{corrupt", context.getSharedPreferences("favorite_path_prefs", Context.MODE_PRIVATE).getString("favorite_paths", null))
+            assertEquals(listOf(book), FavoriteComicStore.items(context).map { it.file })
+
+            // 6. Restore single ordinary path, remove favorite book, then remove last path -> transitions to empty home & clears listener on recycle.
+            FavoritePathStore.clear(context)
+            FavoriteComicStore.clear(context)
+            FavoritePathStore.record(context, dirC)
+            host.home.requestRefresh()
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            val lastHolder = pathsRv.findViewHolderForAdapterPosition(0)!!
+            assertTrue(lastHolder.itemView.performLongClick())
+            menuPopup = checkNotNull(shadowOf(RuntimeEnvironment.getApplication()).latestPopupWindow)
+            clickMenuRow(menuPopup.contentView as LinearLayout, context.getString(R.string.home_menu_remove_favorite))
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+            assertTrue(FavoritePathStore.items(context).isEmpty())
+            assertEquals(View.VISIBLE, host.rootView.findViewById<View>(R.id.layoutHomeHeroEmpty).visibility)
+            assertEquals(View.GONE, host.rootView.findViewById<View>(R.id.cardHomePaths).visibility)
+            assertEquals(2, callbacks.ordinaryDataChangedCount)
+
+            // Directly verify onViewRecycled clears long-click listener.
+            @Suppress("UNCHECKED_CAST")
+            val adapter = pathsRv.adapter as RecyclerView.Adapter<RecyclerView.ViewHolder>
+            adapter.onViewRecycled(lastHolder)
+            assertFalse(lastHolder.itemView.hasOnClickListeners())
+            assertFalse(lastHolder.itemView.performLongClick())
+        }
+    }
+
     private fun clickMenuRow(container: LinearLayout, label: String) {
         for (i in 0 until container.childCount) {
             val child = container.getChildAt(i) as? TextView ?: continue

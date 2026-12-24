@@ -7,6 +7,7 @@
     android:background="@drawable/bg_home_path"
     android:clickable="true"
     android:focusable="true"
+    android:longClickable="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:paddingHorizontal="8dp"

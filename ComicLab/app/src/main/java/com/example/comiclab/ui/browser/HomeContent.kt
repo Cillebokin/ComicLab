@@ -975,6 +975,7 @@ internal class HomeContent(
 
         override fun onViewRecycled(holder: PathHolder) {
             holder.itemView.setOnClickListener(null)
+            holder.itemView.setOnLongClickListener(null)
             holder.itemView.contentDescription = null
             holder.name.text = ""
             holder.meta.text = ""
@@ -1013,6 +1014,15 @@ internal class HomeContent(
                 Toast.makeText(context, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
                 requestRefresh()
             }
+        }
+        holder.itemView.setOnLongClickListener { anchor ->
+            if (!isOperational() || !displayedForCapture || epoch != PrivacySessionManager.sessionEpoch ||
+                holder.bindingAdapterPosition == RecyclerView.NO_POSITION
+            ) {
+                return@setOnLongClickListener true
+            }
+            showPathContextMenu(anchor, entry, displayGeneration, epoch)
+            true
         }
     }
 
@@ -1207,6 +1217,76 @@ internal class HomeContent(
                     return
                 }
             }
+        }
+
+        callbacks.onOrdinaryDataChanged()
+        requestRefresh()
+    }
+
+    private fun showPathContextMenu(
+        anchor: View,
+        entry: HomePathEntry,
+        generation: Int,
+        epoch: Long
+    ) {
+        if (!isOperational() || !displayedForCapture ||
+            generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch
+        ) {
+            return
+        }
+        if (!PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(context, entry.target)) {
+            Toast.makeText(context, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
+            requestRefresh()
+            return
+        }
+        dismissContextMenu()
+        activeContextMenu = RoundedPopupMenu.show(
+            context = context,
+            anchor = anchor,
+            widthDp = CONTEXT_MENU_WIDTH_DP,
+            items = listOf(
+                RoundedPopupMenu.Item(context.getString(R.string.home_menu_remove_favorite)) {
+                    activeContextMenu = null
+                    removeFavoritePath(entry, generation, epoch)
+                }
+            )
+        )
+    }
+
+    private fun removeFavoritePath(
+        entry: HomePathEntry,
+        generation: Int,
+        epoch: Long
+    ) {
+        if (!isOperational()) return
+        if (generation != displayGeneration || epoch != PrivacySessionManager.sessionEpoch) return
+        if (!PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(context, entry.target)) {
+            Toast.makeText(context, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
+            requestRefresh()
+            return
+        }
+
+        val targetPath = entry.item.directory.absolutePath
+        if (!FavoritePathStore.removeOrdinaryItem(context, entry.target, entry.item.addedAt)) {
+            Toast.makeText(context, R.string.home_remove_failed, Toast.LENGTH_SHORT).show()
+            requestRefresh()
+            return
+        }
+        val remaining = FavoritePathStore.itemsOrNull(context) { it.absolutePath == targetPath }
+        if (remaining == null) {
+            Toast.makeText(context, R.string.favorite_paths_read_failed, Toast.LENGTH_SHORT).show()
+            pathSectionData = SectionData.Failure
+            renderPathsSection()
+            requestRefresh()
+            return
+        }
+        val stillPresent = remaining.any {
+            it.directory.absolutePath == targetPath && it.addedAt == entry.item.addedAt
+        }
+        if (stillPresent) {
+            Toast.makeText(context, R.string.home_remove_failed, Toast.LENGTH_SHORT).show()
+            requestRefresh()
+            return
         }
 
         callbacks.onOrdinaryDataChanged()
