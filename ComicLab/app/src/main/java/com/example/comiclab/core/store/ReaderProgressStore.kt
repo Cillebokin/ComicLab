@@ -31,13 +31,21 @@ object ReaderProgressStore {
     @Volatile
     private var pendingResumeProgress = emptyMap<String, PendingResumeProgress>()
 
+    internal data class SavedReaderPosition(
+        val position: Int,
+        val offset: Int,
+        val entryName: String? = null,
+        val coveredPosition: Int? = null
+    )
+
     internal class PreparedWrite(
         private val preferences: SharedPreferences,
         internal var archiveKey: String,
         internal val position: Int,
         internal val offset: Int,
         internal val coveredPosition: Int?,
-        internal val totalCount: Int? = null
+        internal val totalCount: Int? = null,
+        internal val entryName: String? = null
     ) {
         internal var enqueueOrder = 0L
         internal var mergeWithExisting = false
@@ -99,7 +107,9 @@ object ReaderProgressStore {
                     winner
                 }
             }
-            if (keepExisting != null && resolved.totalCount == existing.totalCount && !commit) return true
+            if (keepExisting != null && resolved.totalCount == existing.totalCount &&
+                resolved.entryName == existing.entryName && !commit
+            ) return true
 
             val editor = preferences.edit().putProgress(archiveKey, resolved)
             if (canPersist?.invoke() == false) return false
@@ -116,9 +126,10 @@ object ReaderProgressStore {
         position: Int,
         offset: Int,
         coveredPosition: Int? = null,
-        totalCount: Int? = null
+        totalCount: Int? = null,
+        entryName: String? = null
     ): PreparedWrite {
-        return prepareSave(preferences(context), file, position, offset, coveredPosition, totalCount)
+        return prepareSave(preferences(context), file, position, offset, coveredPosition, totalCount, entryName)
     }
 
     internal fun prepareSave(
@@ -127,11 +138,12 @@ object ReaderProgressStore {
         position: Int,
         offset: Int,
         coveredPosition: Int? = null,
-        totalCount: Int? = null
+        totalCount: Int? = null,
+        entryName: String? = null
     ): PreparedWrite {
         val archiveKey = readerArchiveKey(file)
         return synchronized(stateLock) {
-            registerWrite(preferences, archiveKey, position, offset, coveredPosition, totalCount)
+            registerWrite(preferences, archiveKey, position, offset, coveredPosition, totalCount, entryName)
         }
     }
 
@@ -143,11 +155,12 @@ object ReaderProgressStore {
         offset: Int,
         coveredPosition: Int? = null,
         totalCount: Int? = null,
+        entryName: String? = null,
         enqueue: (PreparedWrite) -> Unit
     ) {
         val prefs = preferences(context)
         synchronized(stateLock) {
-            val write = registerWrite(prefs, archiveKey, position, offset, coveredPosition, totalCount)
+            val write = registerWrite(prefs, archiveKey, position, offset, coveredPosition, totalCount, entryName)
             try {
                 enqueue(write)
             } catch (exception: RuntimeException) {
@@ -194,19 +207,26 @@ object ReaderProgressStore {
         position: Int,
         offset: Int,
         coveredPosition: Int?,
-        totalCount: Int? = null
+        totalCount: Int? = null,
+        entryName: String? = null
     ): PreparedWrite = PreparedWrite(
         preferences,
         archiveKey,
         position,
         offset,
         coveredPosition?.takeIf { it >= position && it >= 0 },
-        totalCount?.takeIf { it > 0 }
+        totalCount?.takeIf { it > 0 },
+        entryName?.takeIf { it.isNotEmpty() }
     )
         .also { pendingWrites[it] = Unit }
 
     fun readPositionAndOffset(context: Context, file: File): Pair<Int, Int> =
         readCurrentProgress(context, file)?.let { it.position to it.offset } ?: (0 to 0)
+
+    internal fun readResumePosition(context: Context, file: File): SavedReaderPosition =
+        readCurrentProgress(context, file)?.let {
+            SavedReaderPosition(it.position, it.offset, it.entryName, it.coveredPosition)
+        } ?: SavedReaderPosition(0, 0, null, null)
 
     internal fun savedCoveredPosition(context: Context, file: File, position: Int): Int? =
         readCurrentProgress(context, file)?.takeIf { it.position == position }?.coveredPosition
@@ -567,7 +587,8 @@ object ReaderProgressStore {
         val position: Int,
         val offset: Int,
         val coveredPosition: Int?,
-        val totalCount: Int? = null
+        val totalCount: Int? = null,
+        val entryName: String? = null
     ) {
         fun hasReadPages(): Boolean = coveredPosition != null || position > 0 || offset != 0
 
@@ -588,7 +609,8 @@ object ReaderProgressStore {
                 newPosition,
                 newOffset,
                 newCoveredPosition,
-                remainingPositions.size.takeIf { it > 0 }
+                remainingPositions.size.takeIf { it > 0 },
+                if (retainedIndex >= 0) entryName else null
             )
         }
 
@@ -601,7 +623,7 @@ object ReaderProgressStore {
     private data class PendingResumeProgress(val value: ProgressValue?, val mergeWithSaved: Boolean)
 
     private fun PreparedWrite.progressValue(): ProgressValue =
-        ProgressValue(position, offset, coveredPosition, totalCount)
+        ProgressValue(position, offset, coveredPosition, totalCount, entryName)
 
     private fun SharedPreferences.readProgress(key: String): ProgressValue? {
         if (!contains(positionKey(key)) && !contains(offsetKey(key))) return null
@@ -609,7 +631,8 @@ object ReaderProgressStore {
             getInt(positionKey(key), 0),
             getInt(offsetKey(key), 0),
             getInt(coveredPositionKey(key), -1).takeIf { it >= 0 },
-            getInt(totalCountKey(key), 0).takeIf { it > 0 }
+            getInt(totalCountKey(key), 0).takeIf { it > 0 },
+            getString(entryNameKey(key), null)?.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -621,7 +644,8 @@ object ReaderProgressStore {
             position ?: 0,
             offset ?: 0,
             this[coveredPositionKey(key)] as? Int,
-            (this[totalCountKey(key)] as? Int)?.takeIf { it > 0 }
+            (this[totalCountKey(key)] as? Int)?.takeIf { it > 0 },
+            (this[entryNameKey(key)] as? String)?.takeIf { it.isNotEmpty() }
         )
     }
 
@@ -632,6 +656,9 @@ object ReaderProgressStore {
         if (coveredPosition == null) remove(coveredPositionKey(key))
         else putInt(coveredPositionKey(key), coveredPosition)
         progress.totalCount?.takeIf { it > 0 }?.let { putInt(totalCountKey(key), it) }
+        val entryName = progress.entryName?.takeIf { it.isNotEmpty() }
+        if (entryName == null) remove(entryNameKey(key))
+        else putString(entryNameKey(key), entryName)
         return this
     }
 
@@ -640,6 +667,7 @@ object ReaderProgressStore {
             .remove(offsetKey(key))
             .remove(coveredPositionKey(key))
             .remove(totalCountKey(key))
+            .remove(entryNameKey(key))
 
     private data class ArchiveKeyParts(val path: String, val length: Long, val modifiedAt: Long)
 
@@ -703,6 +731,8 @@ object ReaderProgressStore {
     private fun coveredPositionKey(archiveKey: String): String = "$archiveKey:coveredPosition"
 
     private fun totalCountKey(archiveKey: String): String = "$archiveKey:totalCount"
+
+    private fun entryNameKey(archiveKey: String): String = "$archiveKey:entryName"
 
     private const val ARCHIVE_KEY_PREFIX = "reader:"
     private const val PREFS_NAME = "reader_prefs"

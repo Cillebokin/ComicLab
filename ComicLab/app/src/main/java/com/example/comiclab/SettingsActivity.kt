@@ -261,7 +261,7 @@ class SettingsActivity : AppCompatActivity() {
         switchVolumeKeyPageTurn = findViewById(R.id.switchVolumeKeyPageTurn)
         switchNextManga = findViewById(R.id.switchNextManga)
         switchAutoHideSystemBars = findViewById(R.id.switchAutoHideSystemBars)
-        switchKeepScreenOnWhileReading = findViewById(R.id.switchKeepScreenOnWhileReading)
+        switchKeepScreenOnWhileReading = settingsSectionFlipper.findViewById(R.id.switchKeepScreenOnWhileReading)
         switchCustomReaderBrightness = findViewById(R.id.switchCustomReaderBrightness)
         sliderSettingsReaderBrightness = findViewById(R.id.sliderSettingsReaderBrightness)
         tvSettingsBrightnessValue = findViewById(R.id.tvSettingsBrightnessValue)

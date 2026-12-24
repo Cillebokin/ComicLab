@@ -305,6 +305,27 @@ class ImageFileMergeOperationsTest {
         )
     }
 
+    @Test
+    fun mergePreservesMixedFullWidthAndHalfWidthNaturalOrder() {
+        val root = temporaryFolder.newFolder("fullwidth-image-merge-root")
+        val dirA = File(root, "A").apply { mkdir() }
+        val dir10 = File(root, "10").apply { mkdir() }
+        val dir9 = File(root, "９").apply { mkdir() }
+        File(dirA, "1.png").writeText("dir-A")
+        File(dir10, "１０.png").writeText("dir-10-p10")
+        File(dir10, "２.png").writeText("dir-10-p2")
+        File(dir9, "1.png").writeText("dir-9")
+
+        val completed = ImageFileMergeOperations.merge(root, onProgress = {}).completed()
+        val outputDirectory = checkNotNull(completed.outputDirectory)
+
+        assertEquals(4, completed.copiedCount)
+        assertEquals("dir-9", File(outputDirectory, "0001.png").readText())
+        assertEquals("dir-10-p2", File(outputDirectory, "0002.png").readText())
+        assertEquals("dir-10-p10", File(outputDirectory, "0003.png").readText())
+        assertEquals("dir-A", File(outputDirectory, "0004.png").readText())
+    }
+
     private fun ImageFileMergeResult.completed(): ImageFileMergeResult.Completed {
         assertTrue("Expected a completed result but was $this", this is ImageFileMergeResult.Completed)
         return this as ImageFileMergeResult.Completed

@@ -29,3 +29,10 @@ internal fun <T> readStoredCollection(
 
 internal fun JSONObject.storedPath(): String =
     (get("path") as? String)?.takeIf { it.isNotBlank() } ?: error("Invalid stored path")
+
+/** 区分读取失败（未写入）、写入后回读校验失败（结果无法确认）以及确认完成的批量删除结果。 */
+internal sealed interface OrdinaryBatchRemovalResult {
+    data object StorageReadFailed : OrdinaryBatchRemovalResult
+    data object VerificationFailed : OrdinaryBatchRemovalResult
+    data class Completed(val removedKeys: Set<Pair<String, Long>>) : OrdinaryBatchRemovalResult
+}

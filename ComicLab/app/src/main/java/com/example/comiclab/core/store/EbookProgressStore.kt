@@ -7,6 +7,7 @@ import com.example.comiclab.core.settings.ComicLabProgressFileVersion
 import com.example.comiclab.core.settings.ProgressImportResult
 import com.example.comiclab.ebook.EbookProgress
 import com.example.comiclab.ebook.EbookReaderProgressMapper
+import com.example.comiclab.ebook.EbookReadingProgressDisplay
 import com.example.comiclab.ebook.ReaderFileDetector
 import java.io.File
 import java.nio.file.Files
@@ -53,6 +54,21 @@ object EbookProgressStore {
             coordinateVersion = prefs.getInt(keyForVersion(key), 1)
         ).normalized()
         return EbookReaderProgressMapper.toSlider(progress, chapterCount)
+    }
+
+    internal fun savedDisplayProgress(context: Context, file: File): EbookReadingProgressDisplay? {
+        val prefs = PrefsGateway.open(context, PREFS_NAME)
+        val key = progressKey(file)
+        if (!prefs.hasProgress(key)) return null
+        val chapterCount = prefs.getInt(keyForChapterCount(key), 0)
+        if (chapterCount <= 0) return null
+
+        val progress = EbookProgress(
+            chapterIndex = prefs.getInt(keyForChapter(key), 0),
+            scrollFraction = prefs.getFloat(keyForFraction(key), 0f),
+            coordinateVersion = prefs.getInt(keyForVersion(key), 1)
+        ).normalized()
+        return EbookReaderProgressMapper.toDisplayProgress(progress, chapterCount)
     }
 
     @Synchronized

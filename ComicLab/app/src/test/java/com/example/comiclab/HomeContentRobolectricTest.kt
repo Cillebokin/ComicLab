@@ -1460,6 +1460,30 @@ class HomeContentRobolectricTest {
             ReaderProgressStore.prepareSave(context, completedManga, 1, 0, totalCount = 4).commit()
             flushExecutorAndMain(executor)
             assertEquals(accentColor, heroBar.progressTintList?.defaultColor)
+
+            // Near-end ebooks (100ch@60% and 3000ch@0%) must show 99% and accent blue, never 100% or green.
+            val nearEnd100 = File(dir, "near100.epub").apply { writeText("near100") }
+            val nearEnd3000 = File(dir, "near3000.epub").apply { writeText("near3000") }
+            EbookProgressStore.save(context, nearEnd100, EbookProgress(99, 0.6f), chapterCount = 100)
+            EbookProgressStore.save(context, nearEnd3000, EbookProgress(2_999, 0f), chapterCount = 3_000)
+            ReadingHistoryStore.record(context, nearEnd3000)
+            FavoriteComicStore.record(context, nearEnd100)
+            flushExecutorAndMain(executor)
+            host.layoutRoot()
+
+            val heroProgressText = host.rootView.findViewById<TextView>(R.id.tvHomeHeroProgressText)
+            assertEquals(context.getString(R.string.home_progress_percent, 99), heroProgressText.text.toString())
+            assertEquals(accentColor, heroBar.progressTintList?.defaultColor)
+
+            val near100Card = favRv.findViewHolderForAdapterPosition(2)!!.itemView
+            assertEquals(
+                context.getString(R.string.home_progress_percent, 99),
+                near100Card.findViewById<TextView>(R.id.tvHomeBookMeta).text.toString()
+            )
+            assertEquals(
+                accentColor,
+                near100Card.findViewById<ProgressBar>(R.id.progressHomeBook).progressTintList?.defaultColor
+            )
         }
     }
 

@@ -27,6 +27,7 @@ import com.example.comiclab.core.settings.ComicLabProgressFileVersion
 import com.example.comiclab.core.store.EbookProgressStore
 import com.example.comiclab.core.store.FavoriteComicStore
 import com.example.comiclab.core.store.FavoritePathStore
+import com.example.comiclab.core.store.OrdinaryBatchRemovalResult
 import com.example.comiclab.core.store.ReaderProgressStore
 import com.example.comiclab.core.store.ReadingHistoryStore
 import com.example.comiclab.ebook.EbookReaderProgressMapper
@@ -124,13 +125,11 @@ internal fun bindOrdinaryPanelProgressBar(
     if (!progressAvailable) return
 
     if (ReaderFileDetector.isEbook(file)) {
-        val slider = runCatching { EbookProgressStore.savedSliderProgress(context, file) }.getOrDefault(0)
-        if (slider > 0) {
-            val max = EbookReaderProgressMapper.SLIDER_MAX
-            val clamped = slider.coerceAtMost(max)
-            progressBar.max = max
-            progressBar.progress = clamped
-            applyReadingProgressBarTint(progressBar, completed = clamped >= max)
+        val display = runCatching { EbookProgressStore.savedDisplayProgress(context, file) }.getOrNull()
+        if (display != null && (display.sliderProgress > 0 || display.isCompleted)) {
+            progressBar.max = display.sliderMax
+            progressBar.progress = display.sliderProgress
+            applyReadingProgressBarTint(progressBar, completed = display.isCompleted)
             progressBar.visibility = View.VISIBLE
         }
         return
@@ -400,34 +399,22 @@ internal class SidePanelController(
                             return@setPositiveButton
                         }
                         val snapshot = historyItems.toList()
-                        val cleared = clearOrdinaryBooks(
+                        val outcome = clearOrdinaryItems(
                             items = snapshot,
                             targets = ordinaryTargets,
-                            itemFile = { it.file },
+                            itemPath = { it.file.absolutePath },
                             itemTimestamp = { it.lastReadAt },
+                            verifyTarget = { PrivacyAccessGuard.verifyOrdinaryBookForRemoval(activity, it) },
                             removeBatchFromStore = { requests ->
-                                ReadingHistoryStore.removeOrdinaryItems(activity, requests)
-                            },
-                            verifyGoneFromStore = { removed ->
-                                val removedPaths = removed.mapTo(mutableSetOf()) { it.file.absolutePath }
-                                val remaining = ReadingHistoryStore.itemsOrNull(activity) {
-                                    it.absolutePath in removedPaths
-                                } ?: return@clearOrdinaryBooks false
-                                removed.none { removedItem ->
-                                    remaining.any {
-                                        it.file.absolutePath == removedItem.file.absolutePath &&
-                                            it.lastReadAt == removedItem.lastReadAt
-                                    }
-                                }
+                                ReadingHistoryStore.removeOrdinaryItemsDetailed(activity, requests)
                             }
                         )
-                        if (cleared) {
-                            historyAdapter.clearItems()
-                        } else {
-                            Toast.makeText(activity, R.string.reading_history_read_failed, Toast.LENGTH_SHORT).show()
-                            session.forceNotifyOnClose = true
-                            dismissSession(session)
-                        }
+                        handleOrdinaryClearOutcome(
+                            outcome = outcome,
+                            session = session,
+                            readFailedMessageResId = R.string.reading_history_read_failed,
+                            clearAdapter = historyAdapter::clearItems
+                        )
                     } else if (epoch == PrivacySessionManager.sessionEpoch) {
                         if (PrivacySessionManager.isUnlocked) ReadingHistoryStore.clear(activity)
                         else ReadingHistoryStore.removeFiles(
@@ -601,46 +588,22 @@ internal class SidePanelController(
                             return@setPositiveButton
                         }
                         val snapshot = favoriteItems.toList()
-                        var allRemoved = true
-                        val requests = mutableListOf<Pair<PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget, Long>>()
-                        for (item in snapshot) {
-                            val key = item.directory.absolutePath
-                            val target = ordinaryTargets[key]
-                            if (target == null || !PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(activity, target)) {
-                                allRemoved = false
-                                continue
+                        val outcome = clearOrdinaryItems(
+                            items = snapshot,
+                            targets = ordinaryTargets,
+                            itemPath = { it.directory.absolutePath },
+                            itemTimestamp = { it.addedAt },
+                            verifyTarget = { PrivacyAccessGuard.verifyOrdinaryDirectoryForRemoval(activity, it) },
+                            removeBatchFromStore = { requests ->
+                                FavoritePathStore.removeOrdinaryItemsDetailed(activity, requests)
                             }
-                            requests.add(target to item.addedAt)
-                        }
-                        val removedKeys = FavoritePathStore.removeOrdinaryItems(activity, requests)
-                        for (item in snapshot) {
-                            val key = item.directory.absolutePath
-                            if ((key to item.addedAt) in removedKeys) {
-                                ordinaryTargets.remove(key)
-                            } else {
-                                allRemoved = false
-                            }
-                        }
-                        val snapshotPaths = snapshot.mapTo(mutableSetOf()) { it.directory.absolutePath }
-                        val verifiedRemaining = FavoritePathStore.itemsOrNull(activity) {
-                            it.absolutePath in snapshotPaths
-                        }
-                        if (verifiedRemaining == null || snapshot.any { removedItem ->
-                                verifiedRemaining.any {
-                                    it.directory.absolutePath == removedItem.directory.absolutePath &&
-                                        it.addedAt == removedItem.addedAt
-                                }
-                            }
-                        ) {
-                            allRemoved = false
-                        }
-                        if (allRemoved) {
-                            adapter.clearItems()
-                        } else {
-                            Toast.makeText(activity, R.string.favorite_paths_read_failed, Toast.LENGTH_SHORT).show()
-                            session.forceNotifyOnClose = true
-                            dismissSession(session)
-                        }
+                        )
+                        handleOrdinaryClearOutcome(
+                            outcome = outcome,
+                            session = session,
+                            readFailedMessageResId = R.string.favorite_paths_read_failed,
+                            clearAdapter = adapter::clearItems
+                        )
                     } else if (epoch == PrivacySessionManager.sessionEpoch) {
                         if (PrivacySessionManager.isUnlocked) FavoritePathStore.clear(activity)
                         else FavoritePathStore.removeDirectories(
@@ -850,34 +813,22 @@ internal class SidePanelController(
                             return@setPositiveButton
                         }
                         val snapshot = favoriteItems.toList()
-                        val cleared = clearOrdinaryBooks(
+                        val outcome = clearOrdinaryItems(
                             items = snapshot,
                             targets = ordinaryTargets,
-                            itemFile = { it.file },
+                            itemPath = { it.file.absolutePath },
                             itemTimestamp = { it.addedAt },
+                            verifyTarget = { PrivacyAccessGuard.verifyOrdinaryBookForRemoval(activity, it) },
                             removeBatchFromStore = { requests ->
-                                FavoriteComicStore.removeOrdinaryItems(activity, requests)
-                            },
-                            verifyGoneFromStore = { removed ->
-                                val removedPaths = removed.mapTo(mutableSetOf()) { it.file.absolutePath }
-                                val remaining = FavoriteComicStore.itemsOrNull(activity) {
-                                    it.absolutePath in removedPaths
-                                } ?: return@clearOrdinaryBooks false
-                                removed.none { removedItem ->
-                                    remaining.any {
-                                        it.file.absolutePath == removedItem.file.absolutePath &&
-                                            it.addedAt == removedItem.addedAt
-                                    }
-                                }
+                                FavoriteComicStore.removeOrdinaryItemsDetailed(activity, requests)
                             }
                         )
-                        if (cleared) {
-                            adapter.clearItems()
-                        } else {
-                            Toast.makeText(activity, R.string.favorite_comics_read_failed, Toast.LENGTH_SHORT).show()
-                            session.forceNotifyOnClose = true
-                            dismissSession(session)
-                        }
+                        handleOrdinaryClearOutcome(
+                            outcome = outcome,
+                            session = session,
+                            readFailedMessageResId = R.string.favorite_comics_read_failed,
+                            clearAdapter = adapter::clearItems
+                        )
                     } else if (epoch == PrivacySessionManager.sessionEpoch) {
                         if (PrivacySessionManager.isUnlocked) FavoriteComicStore.clear(activity)
                         else FavoriteComicStore.removeFiles(
@@ -899,38 +850,86 @@ internal class SidePanelController(
         favoriteComicsPopupWindow = showPanel(rootView, content, panelWidth, session)
     }
 
-    private inline fun <T> clearOrdinaryBooks(
+    private sealed interface OrdinaryClearOutcome {
+        data object AllRemoved : OrdinaryClearOutcome
+        data class PartialRemoved(val removedCount: Int, val skippedCount: Int) : OrdinaryClearOutcome
+        data object AllChanged : OrdinaryClearOutcome
+        data object StorageReadFailed : OrdinaryClearOutcome
+        data object Unverified : OrdinaryClearOutcome
+    }
+
+    private inline fun <T, Target> clearOrdinaryItems(
         items: List<T>,
-        targets: MutableMap<String, PrivacyAccessGuard.OrdinaryBookRemovalTarget>,
-        itemFile: (T) -> File,
+        targets: MutableMap<String, Target>,
+        itemPath: (T) -> String,
         itemTimestamp: (T) -> Long,
-        removeBatchFromStore: (List<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>) -> Set<Pair<String, Long>>,
-        verifyGoneFromStore: (List<T>) -> Boolean
-    ): Boolean {
-        var allRemoved = true
-        val requests = mutableListOf<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>()
+        verifyTarget: (Target) -> Boolean,
+        removeBatchFromStore: (List<Pair<Target, Long>>) -> OrdinaryBatchRemovalResult
+    ): OrdinaryClearOutcome {
+        if (items.isEmpty()) return OrdinaryClearOutcome.AllRemoved
+        val requests = mutableListOf<Pair<Target, Long>>()
         for (item in items) {
-            val key = itemFile(item).absolutePath
-            val target = targets[key]
-            if (target == null || !PrivacyAccessGuard.verifyOrdinaryBookForRemoval(activity, target)) {
-                allRemoved = false
-                continue
-            }
-            requests.add(target to itemTimestamp(item))
-        }
-        val removedKeys = removeBatchFromStore(requests)
-        for (item in items) {
-            val key = itemFile(item).absolutePath
-            if ((key to itemTimestamp(item)) in removedKeys) {
-                targets.remove(key)
-            } else {
-                allRemoved = false
+            val key = itemPath(item)
+            val target = targets[key] ?: continue
+            if (verifyTarget(target)) {
+                requests.add(target to itemTimestamp(item))
             }
         }
-        if (!verifyGoneFromStore(items)) {
-            allRemoved = false
+        return when (val result = removeBatchFromStore(requests)) {
+            OrdinaryBatchRemovalResult.StorageReadFailed -> OrdinaryClearOutcome.StorageReadFailed
+            OrdinaryBatchRemovalResult.VerificationFailed -> OrdinaryClearOutcome.Unverified
+            is OrdinaryBatchRemovalResult.Completed -> {
+                var removedCount = 0
+                for (item in items) {
+                    val key = itemPath(item)
+                    if ((key to itemTimestamp(item)) in result.removedKeys) {
+                        targets.remove(key)
+                        removedCount++
+                    }
+                }
+                val skippedCount = items.size - removedCount
+                when {
+                    skippedCount == 0 -> OrdinaryClearOutcome.AllRemoved
+                    removedCount > 0 -> OrdinaryClearOutcome.PartialRemoved(removedCount, skippedCount)
+                    else -> OrdinaryClearOutcome.AllChanged
+                }
+            }
         }
-        return allRemoved
+    }
+
+    private fun handleOrdinaryClearOutcome(
+        outcome: OrdinaryClearOutcome,
+        session: PanelSession,
+        readFailedMessageResId: Int,
+        clearAdapter: () -> Unit
+    ) {
+        when (outcome) {
+            OrdinaryClearOutcome.AllRemoved -> clearAdapter()
+            is OrdinaryClearOutcome.PartialRemoved -> {
+                Toast.makeText(
+                    activity,
+                    activity.getString(R.string.ordinary_clear_partial, outcome.removedCount, outcome.skippedCount),
+                    Toast.LENGTH_SHORT
+                ).show()
+                session.forceNotifyOnClose = true
+                dismissSession(session)
+            }
+            OrdinaryClearOutcome.AllChanged -> {
+                Toast.makeText(activity, R.string.home_item_removed_retry, Toast.LENGTH_SHORT).show()
+                session.forceNotifyOnClose = true
+                dismissSession(session)
+            }
+            OrdinaryClearOutcome.StorageReadFailed -> {
+                Toast.makeText(activity, readFailedMessageResId, Toast.LENGTH_SHORT).show()
+                session.forceNotifyOnClose = true
+                dismissSession(session)
+            }
+            OrdinaryClearOutcome.Unverified -> {
+                Toast.makeText(activity, R.string.ordinary_clear_unverified, Toast.LENGTH_SHORT).show()
+                session.forceNotifyOnClose = true
+                dismissSession(session)
+            }
+        }
     }
 
     private class ProtectedPanel(

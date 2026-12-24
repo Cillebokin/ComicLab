@@ -366,13 +366,53 @@ class ReaderProgressStoreRobolectricTest {
                 "${positionKey(file)}=3",
                 "${offsetKey(file)}=12",
                 "remove ${archiveKey(file)}:coveredPosition",
+                "remove ${archiveKey(file)}:entryName",
                 "apply",
                 "${positionKey(file)}=4",
                 "${offsetKey(file)}=13",
                 "remove ${archiveKey(file)}:coveredPosition",
+                "remove ${archiveKey(file)}:entryName",
                 "commit"
             ),
             calls
+        )
+    }
+
+    @Test
+    fun overwritingProgressWithoutEntryNameClearsPreviousEntryName() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = temporaryFolder.newFile("overwrite-entry-name.cbz").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+
+        ReaderProgressStore.prepareSave(
+            context = context,
+            file = file,
+            position = 1,
+            offset = -50,
+            coveredPosition = 2,
+            totalCount = 5,
+            entryName = "02.jpg"
+        ).commit()
+        assertEquals(
+            ReaderProgressStore.SavedReaderPosition(1, -50, "02.jpg", 2),
+            ReaderProgressStore.readResumePosition(context, file)
+        )
+
+        ReaderProgressStore.prepareSave(
+            context = context,
+            file = file,
+            position = 3,
+            offset = 0,
+            totalCount = 5
+        ).commit()
+
+        val saved = ReaderProgressStore.readResumePosition(context, file)
+        assertEquals(ReaderProgressStore.SavedReaderPosition(3, 0, null, null), saved)
+        assertEquals(
+            3 to 0,
+            com.example.comiclab.core.reader.progress.resolveSavedReaderPosition(
+                saved,
+                listOf("01.jpg", "02.jpg", "03.jpg", "04.jpg", "05.jpg")
+            )
         )
     }
 

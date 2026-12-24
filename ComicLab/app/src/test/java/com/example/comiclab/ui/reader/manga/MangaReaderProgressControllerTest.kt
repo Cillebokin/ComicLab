@@ -351,6 +351,79 @@ class MangaReaderProgressControllerTest {
         assertFalse(ReaderProgressStore.hasSavedReadingProgress(application, archive))
     }
 
+    @Test
+    fun entryNamePersistsAcrossMovesAndResolvesShiftedPageOrder() {
+        val application = RuntimeEnvironment.getApplication()
+        val archive = temporaryFolder.newFile("entry-name-resume.cbz").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val moved = File(temporaryFolder.root, "entry-name-moved.cbz")
+        val executor = QueuedExecutorService()
+        val controller = MangaReaderProgressController(application) { executor }
+
+        controller.save(
+            archive,
+            position = 1,
+            offset = -120,
+            forceCommit = true,
+            coveredPosition = 2,
+            totalCount = 4,
+            entryName = "03.jpg"
+        )
+        executor.runNext()
+
+        val saved = controller.readResumePosition(archive)
+        assertEquals(ReaderProgressStore.SavedReaderPosition(1, -120, "03.jpg", 2), saved)
+
+        // 当页面顺序变化（如 ０２.jpg 排到 03.jpg 之前）时，按条目名恢复到新索引 2 并重置纵向偏移，同时保留双页跨页锚点。
+        val reorderedEntries = listOf("01.jpg", "０２.jpg", "03.jpg", "04.jpg")
+        assertEquals(
+            2 to 0,
+            com.example.comiclab.core.reader.progress.resolveSavedReaderPosition(saved, reorderedEntries)
+        )
+        val anchorPosition = com.example.comiclab.core.reader.progress.resolveSavedDoublePageAnchor(
+            restoredPosition = null,
+            saved = saved,
+            imageEntries = reorderedEntries,
+            hasCoveredAtRestoredPosition = { false }
+        )
+        assertEquals(2, anchorPosition)
+        val mapper = com.example.comiclab.core.reader.layout.ReaderPagePositionMapper(
+            sourceItemCount = reorderedEntries.size,
+            doublePageReading = true,
+            coverSinglePage = true,
+            spreadAnchorSourcePosition = anchorPosition
+        )
+        assertEquals(2, mapper.spreadStartSourcePositionForSourcePosition(2))
+        // 索引未变化时保留纵向偏移。
+        val originalEntries = listOf("01.jpg", "03.jpg", "04.jpg", "０２.jpg")
+        assertEquals(
+            1 to -120,
+            com.example.comiclab.core.reader.progress.resolveSavedReaderPosition(saved, originalEntries)
+        )
+        // 无条目名的旧记录回退到安全截断后的索引。
+        assertEquals(
+            1 to -120,
+            com.example.comiclab.core.reader.progress.resolveSavedReaderPosition(
+                ReaderProgressStore.SavedReaderPosition(1, -120, null, null),
+                reorderedEntries
+            )
+        )
+
+        // 移动文件后 entryName 与 coveredPosition 一并迁移。
+        assertTrue(archive.renameTo(moved))
+        ReaderProgressStore.moveFile(application, archive, moved)
+        assertEquals(
+            ReaderProgressStore.SavedReaderPosition(1, -120, "03.jpg", 2),
+            controller.readResumePosition(moved)
+        )
+
+        controller.clear(moved)
+        assertEquals(
+            ReaderProgressStore.SavedReaderPosition(0, 0, null, null),
+            controller.readResumePosition(moved)
+        )
+        controller.shutdown()
+    }
+
     private class QueuedExecutorService : AbstractExecutorService() {
         private val tasks = mutableListOf<Runnable>()
         private var shutdown = false

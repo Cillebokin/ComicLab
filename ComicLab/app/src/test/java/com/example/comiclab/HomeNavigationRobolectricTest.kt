@@ -1264,4 +1264,199 @@ class HomeNavigationRobolectricTest {
             if (!controller.get().isDestroyed) controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    fun homeFavoriteChangesSyncLocalStarMarkersWithoutRescanningDirectory() {
+        val root = prepareRoot()
+        val favDir = File(root, "fav_dir").apply { check(mkdir()) }
+        val favBook = File(root, "fav_book.txt").apply { writeText("hello") }
+        assertEquals(FavoritePathStore.RecordResult.ADDED, FavoritePathStore.record(app, favDir))
+        assertEquals(FavoriteComicStore.RecordResult.ADDED, FavoriteComicStore.record(app, favBook))
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitHomeSnapshot(activity)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitLocalDirectoryLoad(activity, root.absolutePath)
+
+            val listView = activity.findViewById<ListView>(R.id.listFiles)
+            val adapter = listView.adapter
+            assertEquals(View.VISIBLE, favoriteMarkerVisibility(listView, favDir))
+            assertEquals(View.VISIBLE, favoriteMarkerVisibility(listView, favBook))
+
+            // 切到首页后再触发长按取消收藏路径与取消收藏作品。
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            awaitHomeSnapshot(activity)
+            val generationAfterLeavingLocal =
+                ReflectionHelpers.getField<AtomicInteger>(activity, "directoryLoadGeneration").get()
+
+            val pathsRv = activity.findViewById<RecyclerView>(R.id.listHomePaths)
+            layoutRecyclerView(pathsRv)
+            assertTrue(pathsRv.findViewHolderForAdapterPosition(0)!!.itemView.performLongClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val pathMenu = checkNotNull(shadowOf(app).latestPopupWindow)
+            clickPopupText(pathMenu.contentView as ViewGroup, activity.getString(R.string.home_menu_remove_favorite))
+            awaitHomeSnapshot(activity)
+
+            val favRv = activity.findViewById<RecyclerView>(R.id.listHomeFavorites)
+            layoutRecyclerView(favRv)
+            assertTrue(favRv.findViewHolderForAdapterPosition(0)!!.itemView.performLongClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val comicMenu = checkNotNull(shadowOf(app).latestPopupWindow)
+            clickPopupText(comicMenu.contentView as ViewGroup, activity.getString(R.string.home_menu_remove_favorite))
+            awaitHomeSnapshot(activity)
+
+            // 切回本地：不重新扫盘，但星标已立即清除。
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val generationAfterReturningLocal =
+                ReflectionHelpers.getField<AtomicInteger>(activity, "directoryLoadGeneration").get()
+            assertEquals(generationAfterLeavingLocal, generationAfterReturningLocal)
+            assertEquals(View.GONE, favoriteMarkerVisibility(listView, favDir))
+            assertEquals(View.GONE, favoriteMarkerVisibility(listView, favBook))
+
+            // 模拟从首页进入「全部收藏」面板清空收藏后切回本地，星标同样清除且不重扫盘。
+            assertEquals(FavoriteComicStore.RecordResult.ADDED, FavoriteComicStore.record(app, favBook))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(View.VISIBLE, favoriteMarkerVisibility(listView, favBook))
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            awaitHomeSnapshot(activity)
+            val generationBeforeAllFavoritesClear =
+                ReflectionHelpers.getField<AtomicInteger>(activity, "directoryLoadGeneration").get()
+            assertTrue(activity.findViewById<View>(R.id.btnHomeFavoritesAll).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val favPanel = checkNotNull(shadowOf(app).latestPopupWindow)
+            assertTrue(favPanel.contentView.findViewById<View>(R.id.btnClearFavoriteComics).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            val confirmDialog = checkNotNull(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog())
+            assertTrue(confirmDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            favPanel.dismiss()
+            awaitHomeSnapshot(activity)
+
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(
+                generationBeforeAllFavoritesClear,
+                ReflectionHelpers.getField<AtomicInteger>(activity, "directoryLoadGeneration").get()
+            )
+            assertEquals(View.GONE, favoriteMarkerVisibility(listView, favBook))
+
+            // 模拟预览页/配置导入直接修改 Store，适配器通过变更监听自动同步星标。
+            assertEquals(FavoriteComicStore.RecordResult.ADDED, FavoriteComicStore.record(app, favBook))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(View.VISIBLE, favoriteMarkerVisibility(listView, favBook))
+
+            FavoriteComicStore.clear(app)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(View.GONE, favoriteMarkerVisibility(listView, favBook))
+            assertNotNull(adapter)
+        } finally {
+            if (!controller.get().isDestroyed) controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun backgroundStopOnHomeRefreshesStaleLocalDirectoryOnReturn() {
+        val root = prepareRoot()
+        val original = File(root, "Book.txt").apply { writeText("content") }
+        val renamed = File(root, "Other.txt")
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            awaitHomeSnapshot(activity)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitLocalDirectoryLoad(activity, root.absolutePath)
+            assertEquals(listOf("Book.txt"), localFileNames(activity))
+
+            // 正常前台切首页再切回本地：保留缓存不重复扫盘。
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            awaitHomeSnapshot(activity)
+            val genBeforeForegroundReturn =
+                ReflectionHelpers.getField<AtomicInteger>(activity, "directoryLoadGeneration").get()
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(
+                genBeforeForegroundReturn,
+                ReflectionHelpers.getField<AtomicInteger>(activity, "directoryLoadGeneration").get()
+            )
+
+            // 切首页 -> 退后台(onStop) -> 外部改名 -> 返回首页(onResume) -> 切回本地自动刷新。
+            assertTrue(activity.findViewById<View>(R.id.btnSourceHome).performClick())
+            awaitHomeSnapshot(activity)
+            controller.pause().stop()
+            assertTrue(original.renameTo(renamed))
+
+            controller.start().resume()
+            awaitHomeSnapshot(activity)
+            assertTrue(activity.findViewById<View>(R.id.btnSourceLocal).performClick())
+            awaitLocalDirectoryLoad(activity, root.absolutePath)
+            assertEquals(listOf("Other.txt"), localFileNames(activity))
+        } finally {
+            if (!controller.get().isDestroyed) controller.pause().stop().destroy()
+        }
+    }
+
+    private fun awaitLocalDirectoryLoad(activity: MainActivity, expectedPath: String) {
+        val executor = ReflectionHelpers.getField<ExecutorService>(activity, "directoryLoadExecutor")
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            executor.submit(DrainMarker).get(10, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            val inProgress = ReflectionHelpers.getField<Boolean>(activity, "localDirectoryLoadInProgress")
+            if (!inProgress && activity.currentPathForTest == expectedPath) {
+                return
+            }
+            Thread.sleep(15)
+        }
+        assertEquals(expectedPath, activity.currentPathForTest)
+    }
+
+    private fun localFileNames(activity: MainActivity): List<String> {
+        val items = ReflectionHelpers.getField<List<com.example.comiclab.ui.browser.model.FileItem>>(activity, "fileItems")
+        return items.mapNotNull { it.file?.name }
+    }
+
+    private fun favoriteMarkerVisibility(listView: ListView, target: File): Int {
+        val adapter = listView.adapter
+        for (i in 0 until adapter.count) {
+            val item = adapter.getItem(i) as com.example.comiclab.ui.browser.model.FileItem
+            if (item.file?.absolutePath == target.absolutePath) {
+                val view = adapter.getView(i, null, listView)
+                return view.findViewById<ImageView>(R.id.imgFavoriteMarker).visibility
+            }
+        }
+        throw AssertionError("File not found in adapter: ${target.name}")
+    }
+
+    private fun layoutRecyclerView(rv: RecyclerView) {
+        fun pass() {
+            rv.measure(
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.AT_MOST)
+            )
+            rv.layout(0, 0, rv.measuredWidth, rv.measuredHeight)
+        }
+        pass()
+        shadowOf(Looper.getMainLooper()).idle()
+        pass()
+    }
+
+    private fun clickPopupText(container: ViewGroup, expected: String) {
+        for (i in 0 until container.childCount) {
+            val child = container.getChildAt(i)
+            if (child is TextView && child.text.toString() == expected) {
+                assertTrue(child.performClick())
+                return
+            }
+            if (child is ViewGroup) {
+                clickPopupText(child, expected)
+                return
+            }
+        }
+        throw AssertionError("Popup text not found: $expected")
+    }
 }

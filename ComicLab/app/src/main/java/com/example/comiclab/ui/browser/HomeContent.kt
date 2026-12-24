@@ -75,7 +75,12 @@ internal sealed interface HomeBookProgress {
     data object Hidden : HomeBookProgress
     data object MissingNasCache : HomeBookProgress
     data class MangaPages(val readPages: Int, val totalPages: Int) : HomeBookProgress
-    data class EbookPercent(val sliderProgress: Int, val sliderMax: Int) : HomeBookProgress
+    data class EbookPercent(
+        val sliderProgress: Int,
+        val sliderMax: Int,
+        val percent: Int,
+        val isCompleted: Boolean
+    ) : HomeBookProgress
 }
 
 internal data class HomeBookEntry(
@@ -722,11 +727,13 @@ internal class HomeContent(
             return HomeBookProgress.MissingNasCache
         }
         if (ReaderFileDetector.isEbook(file)) {
-            val slider = runCatching { EbookProgressStore.savedSliderProgress(appContext, file) }.getOrNull()
-            return if (slider != null && slider > 0) {
+            val display = runCatching { EbookProgressStore.savedDisplayProgress(appContext, file) }.getOrNull()
+            return if (display != null && (display.sliderProgress > 0 || display.isCompleted)) {
                 HomeBookProgress.EbookPercent(
-                    sliderProgress = slider.coerceAtMost(EbookReaderProgressMapper.SLIDER_MAX),
-                    sliderMax = EbookReaderProgressMapper.SLIDER_MAX
+                    sliderProgress = display.sliderProgress,
+                    sliderMax = display.sliderMax,
+                    percent = display.displayPercent,
+                    isCompleted = display.isCompleted
                 )
             } else {
                 HomeBookProgress.Hidden
@@ -1042,10 +1049,8 @@ internal class HomeContent(
         return when (val progress = entry.progress) {
             is HomeBookProgress.MangaPages ->
                 context.getString(R.string.home_progress_pages, progress.readPages, progress.totalPages)
-            is HomeBookProgress.EbookPercent -> {
-                val percent = (progress.sliderProgress * 100f / progress.sliderMax).roundToInt()
-                context.getString(R.string.home_progress_percent, percent)
-            }
+            is HomeBookProgress.EbookPercent ->
+                context.getString(R.string.home_progress_percent, progress.percent)
             HomeBookProgress.Hidden, HomeBookProgress.MissingNasCache -> sourceLabel
         }
     }
@@ -1085,14 +1090,13 @@ internal class HomeContent(
             }
 
             is HomeBookProgress.EbookPercent -> {
-                val percent = (progress.sliderProgress * 100f / progress.sliderMax).roundToInt()
-                val label = context.getString(R.string.home_progress_percent, percent)
+                val label = context.getString(R.string.home_progress_percent, progress.percent)
                 progressBar.max = progress.sliderMax
                 progressBar.progress = progress.sliderProgress
                 progressBar.contentDescription = label
                 applyReadingProgressBarTint(
                     progressBar,
-                    completed = progress.sliderMax > 0 && progress.sliderProgress >= progress.sliderMax
+                    completed = progress.isCompleted
                 )
                 progressBar.visibility = View.VISIBLE
                 progressTextView?.text = label

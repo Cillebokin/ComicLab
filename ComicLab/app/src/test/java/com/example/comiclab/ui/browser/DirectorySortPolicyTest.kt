@@ -128,4 +128,42 @@ class DirectorySortPolicyTest {
             DirectorySortPolicy.sort(input, DirectorySortOrder.NATURAL_DESC, reader)
         )
     }
+
+    @Test
+    fun naturalSortNeverViolatesContractOnLargeMixedFullWidthAndAsciiDirectory() {
+        val prefixes = listOf("", "A", "a", "第", "卷", "0", "０", "-", ".")
+        val cores = listOf("1", "2", "９", "10", "２０", "01", "０１", "A", "b", "１００", "999999999999999999999", "１０００００００００００００００００００００", "٣", "٠٢")
+        val files = mutableListOf<File>()
+        for (p in prefixes) {
+            for (c in cores) {
+                files += File("/library/$p$c.cbz")
+                files += File("/library/$p$c")
+            }
+        }
+        val reader: (File) -> DirectorySortMetadata = { file ->
+            DirectorySortMetadata(isDirectory = !file.name.endsWith(".cbz"), name = file.name, modifiedAt = 0L, sizeBytes = 0L)
+        }
+        val random = java.util.Random(11L)
+        repeat(20) {
+            val shuffled = files.shuffled(random)
+            val asc = DirectorySortPolicy.sort(shuffled, DirectorySortOrder.NATURAL_ASC, reader)
+            val desc = DirectorySortPolicy.sort(shuffled, DirectorySortOrder.NATURAL_DESC, reader)
+            val ascDirs = asc.filter { !it.name.endsWith(".cbz") }
+            val ascFiles = asc.filter { it.name.endsWith(".cbz") }
+            val descDirs = desc.filter { !it.name.endsWith(".cbz") }
+            val descFiles = desc.filter { it.name.endsWith(".cbz") }
+            assertEquals(ascDirs.reversed(), descDirs)
+            assertEquals(ascFiles.reversed(), descFiles)
+        }
+
+        val cycleInput = listOf(File("/library/A.cbz"), File("/library/10.cbz"), File("/library/９.cbz"))
+        assertEquals(
+            listOf("９.cbz", "10.cbz", "A.cbz"),
+            DirectorySortPolicy.sort(cycleInput, DirectorySortOrder.NATURAL_ASC, reader).map { it.name }
+        )
+        assertEquals(
+            listOf("A.cbz", "10.cbz", "９.cbz"),
+            DirectorySortPolicy.sort(cycleInput, DirectorySortOrder.NATURAL_DESC, reader).map { it.name }
+        )
+    }
 }

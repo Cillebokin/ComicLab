@@ -703,4 +703,75 @@ class StoredCollectionsSafetyRobolectricTest(private val kind: Kind) {
             (0 until remaining.length()).map { remaining.getJSONObject(it).getString("path") }
         )
     }
+
+    @Test
+    fun removeOrdinaryItemsDetailedDistinguishesStorageReadAndVerificationFailures() {
+        val root = temporaryFolder.newFolder("detailed_clear_${kind.name}")
+        ShadowEnvironment.setExternalStorageDirectory(root.toPath())
+        val book = File(root, "comic.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+        val folder = File(root, "shelf").apply { check(mkdir()) }
+        val bookTarget = PrivacyAccessGuard.OrdinaryBookRemovalTarget.RegularFile(
+            book, book.canonicalFile, checkNotNull(ComicLabProgressFileVersion.read(book))
+        )
+        val dirTarget = PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget(folder, folder.canonicalFile)
+
+        fun removeDetailed(targetContext: Context, ts: Long?): OrdinaryBatchRemovalResult = when (kind) {
+            Kind.COMICS -> FavoriteComicStore.removeOrdinaryItemsDetailed(
+                targetContext, if (ts == null) emptyList() else listOf(bookTarget to ts)
+            )
+            Kind.PATHS -> FavoritePathStore.removeOrdinaryItemsDetailed(
+                targetContext, if (ts == null) emptyList() else listOf(dirTarget to ts)
+            )
+            Kind.HISTORY -> ReadingHistoryStore.removeOrdinaryItemsDetailed(
+                targetContext, if (ts == null) emptyList() else listOf(bookTarget to ts)
+            )
+        }
+
+        // 1. Corrupted store -> StorageReadFailed even when requests is empty.
+        prefs.edit().putString(kind.key, "not-json").commit()
+        assertEquals(OrdinaryBatchRemovalResult.StorageReadFailed, removeDetailed(context, null))
+
+        // 2. Post-write read fails -> VerificationFailed (must not report StorageReadFailed or Completed).
+        prefs.edit().clear().commit()
+        val storedTs = when (kind) {
+            Kind.COMICS -> {
+                assertEquals(FavoriteComicStore.RecordResult.ADDED, FavoriteComicStore.record(context, book))
+                FavoriteComicStore.items(context).single().addedAt
+            }
+            Kind.PATHS -> {
+                assertEquals(FavoritePathStore.RecordResult.ADDED, FavoritePathStore.record(context, folder))
+                FavoritePathStore.items(context).single().addedAt
+            }
+            Kind.HISTORY -> {
+                ReadingHistoryStore.record(context, book)
+                ReadingHistoryStore.items(context).single().lastReadAt
+            }
+        }
+        val initialRaw = checkNotNull(prefs.getString(kind.key, null))
+        var reads = 0
+        val failingAfterWritePrefs = object : android.content.SharedPreferences by prefs {
+            override fun getString(key: String?, defValue: String?): String? {
+                if (key == kind.key) {
+                    reads++
+                    return if (reads == 1) initialRaw else "{corrupted-after-write"
+                }
+                return prefs.getString(key, defValue)
+            }
+        }
+        val wrappedContext = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                if (name == kind.preferences) failingAfterWritePrefs
+                else super.getSharedPreferences(name, mode)
+        }
+        assertEquals(OrdinaryBatchRemovalResult.VerificationFailed, removeDetailed(wrappedContext, storedTs))
+
+        // 3. Stale target on readable store -> Completed(emptySet()).
+        prefs.edit().clear().commit()
+        when (kind) {
+            Kind.COMICS -> FavoriteComicStore.record(context, book)
+            Kind.PATHS -> FavoritePathStore.record(context, folder)
+            Kind.HISTORY -> ReadingHistoryStore.record(context, book)
+        }
+        assertEquals(OrdinaryBatchRemovalResult.Completed(emptySet()), removeDetailed(context, -1L))
+    }
 }

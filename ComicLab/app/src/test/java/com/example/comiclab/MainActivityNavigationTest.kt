@@ -1121,10 +1121,126 @@ class MainActivityNavigationTest {
             assertFalse(popup.isShowing)
             assertEquals(1, failedClearRefresh)
             assertEquals(
-                context.getString(R.string.favorite_comics_read_failed),
+                context.getString(R.string.home_item_removed_retry),
                 org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
             )
             assertEquals(1, FavoriteComicStore.items(context).size)
+
+            // 5. Partial Clear (bookA intact, book modified externally) removes bookA, keeps book, reports exact counts.
+            val bookA = File(root, "bookA.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+            val bookB = File(root, "bookB.cbz").apply { writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04)) }
+            FavoriteComicStore.clear(context)
+            assertEquals(FavoriteComicStore.RecordResult.ADDED, FavoriteComicStore.record(context, bookA))
+            assertEquals(FavoriteComicStore.RecordResult.ADDED, FavoriteComicStore.record(context, bookB))
+            var partialClearRefresh = 0
+            panels.showFavoriteComicsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoriteComicStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { partialClearRefresh++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            val partialPopup = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "favoriteComicsPopupWindow"))
+            assertTrue(partialPopup.contentView.findViewById<View>(R.id.btnClearFavoriteComics).performClick())
+            val partialConfirm = ShadowDialog.getLatestDialog() as AlertDialog
+            bookB.writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04, 0x09, 0x09))
+            org.robolectric.shadows.ShadowToast.reset()
+            assertTrue(partialConfirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(partialPopup.isShowing)
+            assertEquals(1, partialClearRefresh)
+            assertEquals(
+                context.getString(R.string.ordinary_clear_partial, 1, 1),
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+            )
+            assertEquals(listOf(bookB.absolutePath), FavoriteComicStore.items(context).map { it.file.absolutePath })
+
+            // 6. Corrupted store before confirmation reports read failure and preserves raw storage.
+            var readFailedRefresh = 0
+            panels.showFavoriteComicsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoriteComicStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = { readFailedRefresh++ },
+                isOrdinaryProgressAvailable = { true }
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            val corruptPopup = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "favoriteComicsPopupWindow"))
+            assertTrue(corruptPopup.contentView.findViewById<View>(R.id.btnClearFavoriteComics).performClick())
+            val corruptConfirm = ShadowDialog.getLatestDialog() as AlertDialog
+            context.getSharedPreferences("favorite_comic_prefs", Context.MODE_PRIVATE).edit()
+                .putString("favorite_comics", "{corrupted").commit()
+            org.robolectric.shadows.ShadowToast.reset()
+            assertTrue(corruptConfirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(corruptPopup.isShowing)
+            assertEquals(1, readFailedRefresh)
+            assertEquals(
+                context.getString(R.string.favorite_comics_read_failed),
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+            )
+            assertEquals(
+                "{corrupted",
+                context.getSharedPreferences("favorite_comic_prefs", Context.MODE_PRIVATE)
+                    .getString("favorite_comics", null)
+            )
+
+            // 7. Partial Clear for reading history and favorite paths report exact counts too.
+            ReadingHistoryStore.clear(context)
+            ReadingHistoryStore.record(context, bookA)
+            ReadingHistoryStore.record(context, bookB)
+            panels.showReadingHistoryPanel(
+                ordinaryOnly = true,
+                ordinaryItems = ReadingHistoryStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryJumpToPath = {},
+                onOrdinaryDataChanged = {},
+                isOrdinaryProgressAvailable = { true }
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            val historyPopup = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "readingHistoryPopupWindow"))
+            assertTrue(historyPopup.contentView.findViewById<View>(R.id.btnClearReadingHistory).performClick())
+            val historyConfirm = ShadowDialog.getLatestDialog() as AlertDialog
+            bookB.writeBytes(byteArrayOf(0x50, 0x4b, 0x03, 0x04, 0x07, 0x07, 0x07))
+            org.robolectric.shadows.ShadowToast.reset()
+            assertTrue(historyConfirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(
+                context.getString(R.string.ordinary_clear_partial, 1, 1),
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+            )
+            assertEquals(listOf(bookB.absolutePath), ReadingHistoryStore.items(context).map { it.file.absolutePath })
+
+            val folderB = File(root, "folderB").apply { check(mkdir()) }
+            FavoritePathStore.clear(context)
+            assertEquals(FavoritePathStore.RecordResult.ADDED, FavoritePathStore.record(context, folderA))
+            assertEquals(FavoritePathStore.RecordResult.ADDED, FavoritePathStore.record(context, folderB))
+            panels.showFavoritePathsPanel(
+                ordinaryOnly = true,
+                ordinaryItems = FavoritePathStore.items(context),
+                isSourceValid = { true },
+                onOrdinaryItemClick = {},
+                onOrdinaryDataChanged = {}
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+            val pathPopup = checkNotNull(ReflectionHelpers.getField<android.widget.PopupWindow?>(panels, "favoritePathsPopupWindow"))
+            assertTrue(pathPopup.contentView.findViewById<View>(R.id.btnClearFavoritePaths).performClick())
+            val pathConfirm = ShadowDialog.getLatestDialog() as AlertDialog
+            assertTrue(folderB.delete())
+            org.robolectric.shadows.ShadowToast.reset()
+            assertTrue(pathConfirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(
+                context.getString(R.string.ordinary_clear_partial, 1, 1),
+                org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+            )
+            assertEquals(listOf(folderB.absolutePath), FavoritePathStore.storedDirectoryPaths(context).toList())
         } finally {
             controller.pause().stop().destroy()
             ReadingHistoryStore.clear(context)

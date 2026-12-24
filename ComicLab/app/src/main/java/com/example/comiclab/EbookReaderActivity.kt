@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -99,6 +100,11 @@ class EbookReaderActivity : AppCompatActivity() {
     private var lastProgressSavedAt: Long? = null
     private var isUpdatingProgressControls = false
     private var isDraggingReaderProgress = false
+    private var sliderDragStartProgress = 0
+    private var sliderTouchStartedOnThumb = false
+    private var sliderTouchDownX = 0f
+    private var sliderTouchDragged = false
+    private var sliderTouchCancelled = false
     private lateinit var readerControlsController: ReaderControlsController
     private val readerControlsVisible: Boolean
         get() = if (::readerControlsController.isInitialized) {
@@ -333,8 +339,34 @@ class EbookReaderActivity : AppCompatActivity() {
         readerControlsController.setVisible(visible)
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun configureProgressControls() {
         sliderReaderProgress.max = EbookReaderProgressMapper.SLIDER_MAX
+        val sliderTouchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        sliderReaderProgress.setOnTouchListener { view, event ->
+            val seekBar = view as SeekBar
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    sliderTouchStartedOnThumb = isTouchInsideSliderThumb(seekBar, event.x, event.y)
+                    sliderTouchDownX = event.x
+                    sliderTouchDragged = false
+                    sliderTouchCancelled = false
+                }
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    if (sliderTouchStartedOnThumb &&
+                        kotlin.math.abs(event.x - sliderTouchDownX) >= sliderTouchSlop
+                    ) {
+                        sliderTouchDragged = true
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    sliderTouchCancelled = true
+                    sliderTouchStartedOnThumb = false
+                    sliderTouchDragged = false
+                }
+            }
+            false
+        }
         checkboxCustomBrightness.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val sideControlWidth = checkboxCustomBrightness.width
             if (sideControlWidth > 0) {
@@ -348,6 +380,9 @@ class EbookReaderActivity : AppCompatActivity() {
         sliderReaderProgress.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (fromUser && !isUpdatingProgressControls) {
+                    if (sliderTouchStartedOnThumb && !sliderTouchDragged) {
+                        return
+                    }
                     updateProgressText(
                         EbookReaderProgressMapper.fromSlider(progress, session?.book?.chapters?.size ?: 0)
                     )
@@ -356,11 +391,22 @@ class EbookReaderActivity : AppCompatActivity() {
 
             override fun onStartTrackingTouch(seekBar: SeekBar) {
                 isDraggingReaderProgress = true
+                sliderDragStartProgress = seekBar.progress
+                sliderTouchCancelled = false
                 readerControlsController.cancelAutoHide()
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
                 isDraggingReaderProgress = false
+                val cancelled = sliderTouchCancelled || (sliderTouchStartedOnThumb && !sliderTouchDragged)
+                sliderTouchCancelled = false
+                sliderTouchStartedOnThumb = false
+                sliderTouchDragged = false
+                if (cancelled || seekBar.progress == sliderDragStartProgress) {
+                    updateProgressControls(currentProgress)
+                    showReaderControlsTemporarily()
+                    return
+                }
                 val chapterCount = session?.book?.chapters?.size ?: return
                 val target = EbookReaderProgressMapper.fromSlider(seekBar.progress, chapterCount)
                 currentProgress = target
@@ -377,6 +423,33 @@ class EbookReaderActivity : AppCompatActivity() {
         updateProgressControls(currentProgress)
     }
 
+    private fun isTouchInsideSliderThumb(seekBar: SeekBar, touchX: Float, touchY: Float): Boolean {
+        if (touchY < 0f || touchY > seekBar.height.toFloat()) return false
+        val max = seekBar.max
+        if (max <= 0) return false
+        val thumbBounds = seekBar.thumb?.bounds
+        if (thumbBounds != null && !thumbBounds.isEmpty) {
+            val offsetX = (seekBar.paddingLeft - seekBar.thumbOffset).toFloat()
+            if (touchX in (thumbBounds.left + offsetX)..(thumbBounds.right + offsetX)) {
+                return true
+            }
+        }
+        val availableWidth = (seekBar.width - seekBar.paddingLeft - seekBar.paddingRight).toFloat()
+        if (availableWidth <= 0f) return false
+        val ratio = (seekBar.progress.toFloat() / max.toFloat()).coerceIn(0f, 1f)
+        val thumbCenterX = if (seekBar.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
+            seekBar.width - seekBar.paddingRight - availableWidth * ratio
+        } else {
+            seekBar.paddingLeft + availableWidth * ratio
+        }
+        val thumbHalfWidth = maxOf(
+            (thumbBounds?.width() ?: 0) / 2f,
+            (seekBar.thumb?.intrinsicWidth ?: 0) / 2f,
+            DEFAULT_SLIDER_THUMB_RADIUS_DP * resources.displayMetrics.density
+        )
+        return kotlin.math.abs(touchX - thumbCenterX) <= thumbHalfWidth
+    }
+
     private fun updateProgressControls(progress: EbookProgress?) {
         if (!::sliderReaderProgress.isInitialized || !::tvReaderProgress.isInitialized) {
             return
@@ -389,23 +462,23 @@ class EbookReaderActivity : AppCompatActivity() {
             EbookProgress(0, 0f)
         }
 
+        val display = EbookReaderProgressMapper.toDisplayProgress(safeProgress, chapterCount)
         isUpdatingProgressControls = true
-        sliderReaderProgress.max = EbookReaderProgressMapper.SLIDER_MAX
+        sliderReaderProgress.max = display.sliderMax
         sliderReaderProgress.isEnabled = chapterCount > 0
-        sliderReaderProgress.progress = EbookReaderProgressMapper.toSlider(safeProgress, chapterCount)
+        sliderReaderProgress.progress = display.sliderProgress
         isUpdatingProgressControls = false
         updateProgressText(safeProgress)
     }
 
     private fun updateProgressText(progress: EbookProgress) {
         val chapterCount = session?.book?.chapters?.size ?: return
-        val bookFraction = (
-            (progress.chapterIndex + progress.scrollFraction) / chapterCount.toFloat()
-            ).coerceIn(0f, 1f)
+        val safeProgress = EbookReaderProgressMapper.clampToBook(progress, chapterCount)
+        val percent = EbookReaderProgressMapper.displayPercent(safeProgress, chapterCount).toFloat()
         tvReaderProgress.text = getString(
             R.string.ebook_reader_progress_value,
-            bookFraction * 100f,
-            progress.chapterIndex + 1,
+            percent,
+            safeProgress.chapterIndex + 1,
             chapterCount
         )
     }
@@ -790,6 +863,7 @@ class EbookReaderActivity : AppCompatActivity() {
         private const val BASE_URL = EBOOK_BASE_URL
         private const val JS_BRIDGE_NAME = "ComicLabBridge"
         private const val MIN_PROGRESS_SAVE_INTERVAL_MS = 500L
+        private const val DEFAULT_SLIDER_THUMB_RADIUS_DP = 8f
     }
 
 }

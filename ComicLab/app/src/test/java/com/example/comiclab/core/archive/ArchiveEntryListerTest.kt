@@ -149,6 +149,44 @@ class ArchiveEntryListerTest {
         assertEquals(listOf("a/2.jpg", "a/10.jpg", "B.jpg", "b.jpg", "p0.jpg", "p000.jpg", "p002.jpg", "p02.jpg", "p2.jpg", "p10.jpg", "p999999999999999999999.jpg", "p1000000000000000000000.jpg"), imageEntries(file))
     }
 
+    @Test fun naturalSortHandlesFullWidthUnicodeDigitsAndStrictTotalOrder() {
+        val file = zip("１０.jpg", "２.jpg", "１.jpg", "１００.jpg")
+        assertEquals(listOf("１.jpg", "２.jpg", "１０.jpg", "１００.jpg"), imageEntries(file))
+
+        val mixed = listOf(
+            "A.jpg", "10.jpg", "９.jpg", "1.jpg", "２.jpg", "２０.jpg",
+            "01.jpg", "001.jpg", "０１.jpg", "第2话.jpg", "第10话.jpg", "第１００话.jpg",
+            "٣.jpg", "٠٢.jpg", "-1.jpg", ".1.jpg", "p999999999999999999999.jpg", "p１０００００００００００００００００００００.jpg"
+        )
+        val sorted = ArchiveEntryLister.imageEntryNames(mixed.asSequence())
+        assertEquals(
+            listOf(
+                "-1.jpg", ".1.jpg", "001.jpg", "01.jpg", "1.jpg", "０１.jpg",
+                "٠٢.jpg", "２.jpg", "٣.jpg", "９.jpg", "10.jpg", "２０.jpg",
+                "A.jpg", "p999999999999999999999.jpg", "p１０００００００００００００００００００００.jpg",
+                "第2话.jpg", "第10话.jpg", "第１００话.jpg"
+            ),
+            sorted
+        )
+
+        val cmp = ArchiveEntryLister.naturalEntryNameComparator
+        val random = java.util.Random(20261224L)
+        val pool = buildList {
+            addAll(mixed)
+            addAll(listOf("９", "10", "A", "a", "0", "０", "00", "００", "09", "０９", "9", "９.cbz", "10.cbz", "A.cbz", "a_2", "A_１０", "vol-02", "vol-２"))
+        }
+        repeat(5_000) {
+            val a = pool[random.nextInt(pool.size)]
+            val b = pool[random.nextInt(pool.size)]
+            val c = pool[random.nextInt(pool.size)]
+            assertEquals(0, cmp.compare(a, a))
+            assertEquals(Integer.signum(cmp.compare(a, b)), -Integer.signum(cmp.compare(b, a)))
+            if (cmp.compare(a, b) <= 0 && cmp.compare(b, c) <= 0) {
+                assertTrue("Transitivity violated for ($a, $b, $c)", cmp.compare(a, c) <= 0)
+            }
+        }
+    }
+
     @Test fun emptyZipHasNoImagesOrFirstFile() {
         val file = zip()
         assertEquals(emptyList<String>(), imageEntries(file))

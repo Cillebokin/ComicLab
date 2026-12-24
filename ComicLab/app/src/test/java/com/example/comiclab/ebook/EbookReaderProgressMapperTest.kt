@@ -1,6 +1,8 @@
 package com.example.comiclab.ebook
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EbookReaderProgressMapperTest {
@@ -51,6 +53,37 @@ class EbookReaderProgressMapperTest {
         assertEquals(
             EbookProgress(0, 0f),
             EbookReaderProgressMapper.clampToBook(EbookProgress(8, 1.25f), 0)
+        )
+    }
+
+    @Test
+    fun completionAndDisplayPercentNeverRoundUpToHundredBeforeTrueBookEnd() {
+        // 100 chapters, last chapter at 60% (99.6%): incomplete, capped at 99%.
+        val partial100 = EbookProgress(99, 0.6f)
+        assertFalse(EbookReaderProgressMapper.isCompleted(partial100, 100))
+        assertEquals(99, EbookReaderProgressMapper.displayPercent(partial100, 100))
+        assertEquals(
+            EbookReadingProgressDisplay(sliderProgress = 996, sliderMax = 1_000, displayPercent = 99, isCompleted = false),
+            EbookReaderProgressMapper.toDisplayProgress(partial100, 100)
+        )
+
+        // 3000 chapters, start of last chapter (99.967%): incomplete, capped at 99%, bar < 1000, slider mapping unchanged.
+        val startLast3000 = EbookProgress(2_999, 0f)
+        assertEquals(1_000, EbookReaderProgressMapper.toSlider(startLast3000, 3_000))
+        assertFalse(EbookReaderProgressMapper.isCompleted(startLast3000, 3_000))
+        assertEquals(99, EbookReaderProgressMapper.displayPercent(startLast3000, 3_000))
+        assertEquals(
+            EbookReadingProgressDisplay(sliderProgress = 999, sliderMax = 1_000, displayPercent = 99, isCompleted = false),
+            EbookReaderProgressMapper.toDisplayProgress(startLast3000, 3_000)
+        )
+
+        // True end of last chapter -> completed, 100%, bar 1000.
+        val endLast3000 = EbookProgress(2_999, 1f)
+        assertTrue(EbookReaderProgressMapper.isCompleted(endLast3000, 3_000))
+        assertEquals(100, EbookReaderProgressMapper.displayPercent(endLast3000, 3_000))
+        assertEquals(
+            EbookReadingProgressDisplay(sliderProgress = 1_000, sliderMax = 1_000, displayPercent = 100, isCompleted = true),
+            EbookReaderProgressMapper.toDisplayProgress(endLast3000, 3_000)
         )
     }
 }

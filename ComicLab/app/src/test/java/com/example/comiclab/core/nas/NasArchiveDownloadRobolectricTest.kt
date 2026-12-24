@@ -54,16 +54,20 @@ class NasArchiveDownloadRobolectricTest {
         })
         assertEquals(destination, result)
         assertEquals(listOf(destination), temp.root.listFiles()?.toList())
-        val logs = org.robolectric.shadows.ShadowLog.getLogsForTag("ComicLabNAS")
-        assertEquals(1, logs.size)
-        val cleanupLog = logs.single()
+        val nasLogs = org.robolectric.shadows.ShadowLog.getLogsForTag("ComicLabNAS")
+        val cleanupLogs = nasLogs.filter {
+            it.msg.contains("SMB cleanup failed after NAS download was published")
+        }
+        assertEquals(1, cleanupLogs.size)
+        val cleanupLog = cleanupLogs.single()
         assertEquals(android.util.Log.WARN, cleanupLog.type)
         org.junit.Assert.assertNull(cleanupLog.throwable)
-        assertTrue(cleanupLog.msg.contains("SMB cleanup failed after NAS download was published"))
         assertTrue(cleanupLog.msg.contains("IOException"))
-        assertFalse(cleanupLog.msg.contains("SMB close failed"))
-        assertFalse(cleanupLog.msg.contains("book.cbz"))
-        assertFalse(cleanupLog.msg.contains(temp.root.path))
+        nasLogs.forEach { log ->
+            assertFalse(log.msg.contains("SMB close failed"))
+            assertFalse(log.msg.contains("book.cbz"))
+            assertFalse(log.msg.contains(temp.root.path))
+        }
     }
 
     @Test

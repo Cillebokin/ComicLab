@@ -20,11 +20,13 @@ internal class MangaReaderProgressController(
         val offset: Int,
         val forceCommit: Boolean,
         val coveredPosition: Int?,
-        val totalCount: Int?
+        val totalCount: Int?,
+        val entryName: String?
     ) {
         fun covers(request: SaveRequest): Boolean =
             archiveKey == request.archiveKey && position == request.position && offset == request.offset &&
                 coveredPosition == request.coveredPosition && totalCount == request.totalCount &&
+                entryName == request.entryName &&
                 (forceCommit || !request.forceCommit)
     }
 
@@ -38,18 +40,19 @@ internal class MangaReaderProgressController(
         forceCommit: Boolean,
         coveredPosition: Int? = null,
         totalCount: Int? = null,
+        entryName: String? = null,
         failureLog: ReaderFailureLog = ReaderFailureLog(context, file)
     ) {
         val executor = executorProvider()
         if (executor.isShutdown) return
 
         val archiveKey = ReaderProgressStore.readerArchiveKey(file)
-        val request = SaveRequest(archiveKey, position, offset, forceCommit, coveredPosition, totalCount)
+        val request = SaveRequest(archiveKey, position, offset, forceCommit, coveredPosition, totalCount, entryName)
         if (latestSave.get()?.covers(request) == true) return
 
         latestSave.set(request)
         try {
-            ReaderProgressStore.enqueueSave(context, archiveKey, position, offset, coveredPosition, totalCount) { write ->
+            ReaderProgressStore.enqueueSave(context, archiveKey, position, offset, coveredPosition, totalCount, entryName) { write ->
                 executor.execute {
                     val saved = try {
                         if (forceCommit) write.commit() else write.apply()
@@ -80,6 +83,9 @@ internal class MangaReaderProgressController(
 
     fun readPositionAndOffset(file: File): Pair<Int, Int> =
         ReaderProgressStore.readPositionAndOffset(context, file)
+
+    fun readResumePosition(file: File): ReaderProgressStore.SavedReaderPosition =
+        ReaderProgressStore.readResumePosition(context, file)
 
     fun clear(file: File) {
         latestSave.set(null)

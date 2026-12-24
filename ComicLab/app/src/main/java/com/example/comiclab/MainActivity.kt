@@ -859,6 +859,10 @@ class MainActivity : AppCompatActivity() {
                 override fun onRequestStoragePermission() {
                     openManageAllFilesAccessSettings()
                 }
+
+                override fun onOrdinaryDataChanged() {
+                    syncLocalFavoriteMarkersIfInitialized()
+                }
             }
         )
     }
@@ -1019,6 +1023,9 @@ class MainActivity : AppCompatActivity() {
             homeContent.onStop()
         }
         invalidateNasInteractions()
+        if (browserInitialized && !isLocalPageSelected) {
+            localDirectoryInvalidatedWhileHidden = true
+        }
         super.onStop()
     }
 
@@ -2689,6 +2696,7 @@ class MainActivity : AppCompatActivity() {
                         loadCurrentDirectory(scrollStateToRestore = directoryScrollStateCache.get(currentPath))
                     } else {
                         updateSourcePathDisplay()
+                        syncLocalFavoriteMarkersIfInitialized()
                     }
                 }
             }
@@ -5041,6 +5049,7 @@ class MainActivity : AppCompatActivity() {
                 if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
                     homeContent.requestRefresh()
                 }
+                syncLocalFavoriteMarkersIfInitialized()
                 readingHistoryScrim.post(::syncScrimAccessibility)
             },
             isOrdinaryProgressAvailable = { file ->
@@ -5070,6 +5079,7 @@ class MainActivity : AppCompatActivity() {
                 if (selectedPage == MainPage.HOME && ::homeContent.isInitialized) {
                     homeContent.requestRefresh()
                 }
+                syncLocalFavoriteMarkersIfInitialized()
                 readingHistoryScrim.post(::syncScrimAccessibility)
             }
         )
@@ -5489,6 +5499,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun notifyListChanged() {
         fileListAdapter.notifyDataSetChanged()
+    }
+
+    private fun syncLocalFavoriteMarkersIfInitialized() {
+        if (browserInitialized && ::fileListAdapter.isInitialized) {
+            fileListAdapter.syncFavoriteMarkersIfChanged()
+        }
     }
 
     private fun clearFileListTouchState(clickedView: View? = null) {

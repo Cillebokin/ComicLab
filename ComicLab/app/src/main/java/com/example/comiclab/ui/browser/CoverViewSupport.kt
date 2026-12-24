@@ -71,13 +71,14 @@ internal fun bindReadingProgressBar(
     fallbackMangaTotalCount: Int = 0
 ) {
     if (ReaderFileDetector.isEbook(file)) {
-        val max = EbookReaderProgressMapper.SLIDER_MAX
-        val progress = runCatching {
-            EbookProgressStore.savedSliderProgress(context, file)
-        }.getOrDefault(0).coerceIn(0, max)
+        val display = runCatching {
+            EbookProgressStore.savedDisplayProgress(context, file)
+        }.getOrNull()
+        val max = display?.sliderMax ?: EbookReaderProgressMapper.SLIDER_MAX
+        val progress = display?.sliderProgress?.coerceIn(0, max) ?: 0
         progressBar.max = max
         progressBar.progress = progress
-        applyReadingProgressBarTint(progressBar, completed = max > 0 && progress >= max)
+        applyReadingProgressBarTint(progressBar, completed = display?.isCompleted == true)
         return
     }
 

@@ -117,10 +117,21 @@ object ReadingHistoryStore {
     internal fun removeOrdinaryItems(
         context: Context,
         requests: Collection<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>
-    ): Set<Pair<String, Long>> {
-        if (requests.isEmpty()) return emptySet()
-        val storedItems = readStoredItems(context) ?: return emptySet()
-        if (storedItems.size > MAX_HISTORY_COUNT) return emptySet()
+    ): Set<Pair<String, Long>> =
+        (removeOrdinaryItemsDetailed(context, requests) as? OrdinaryBatchRemovalResult.Completed)
+            ?.removedKeys
+            .orEmpty()
+
+    @Synchronized
+    internal fun removeOrdinaryItemsDetailed(
+        context: Context,
+        requests: Collection<Pair<PrivacyAccessGuard.OrdinaryBookRemovalTarget, Long>>
+    ): OrdinaryBatchRemovalResult {
+        val storedItems = readStoredItems(context) ?: return OrdinaryBatchRemovalResult.StorageReadFailed
+        if (storedItems.size > MAX_HISTORY_COUNT) {
+            return OrdinaryBatchRemovalResult.StorageReadFailed
+        }
+        if (requests.isEmpty()) return OrdinaryBatchRemovalResult.Completed(emptySet())
         val storedKeys = storedItems.mapTo(HashSet()) { it.path to it.lastReadAt }
         val removableKeys = HashSet<Pair<String, Long>>()
         for ((target, expectedLastReadAt) in requests) {
@@ -129,12 +140,16 @@ object ReadingHistoryStore {
                 removableKeys.add(key)
             }
         }
-        if (removableKeys.isEmpty()) return emptySet()
+        if (removableKeys.isEmpty()) return OrdinaryBatchRemovalResult.Completed(emptySet())
         val updatedItems = storedItems.filterNot { (it.path to it.lastReadAt) in removableKeys }
         saveStoredItems(context, updatedItems, storedItems)
-        val verified = readStoredItems(context) ?: return emptySet()
+        val verified = readStoredItems(context) ?: return OrdinaryBatchRemovalResult.VerificationFailed
         val remainingKeys = verified.mapTo(HashSet()) { it.path to it.lastReadAt }
-        return removableKeys.filterNotTo(HashSet()) { it in remainingKeys }
+        val removedKeys = removableKeys.filterNotTo(HashSet()) { it in remainingKeys }
+        if (removedKeys.size < removableKeys.size) {
+            return OrdinaryBatchRemovalResult.VerificationFailed
+        }
+        return OrdinaryBatchRemovalResult.Completed(removedKeys)
     }
 
     @Synchronized

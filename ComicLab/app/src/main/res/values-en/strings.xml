@@ -665,6 +665,8 @@ Candidates use folder names only and may match parenthetical components or kana/
     <string name="home_menu_remove_favorite">Remove from favorites</string>
     <string name="home_remove_failed">Action failed. Existing data was preserved</string>
     <string name="home_item_removed_retry">Item changed. Please select again</string>
+    <string name="ordinary_clear_partial">Cleared: %1$d. Skipped (content changed): %2$d.</string>
+    <string name="ordinary_clear_unverified">Could not confirm the result. Refreshing list</string>
     <string name="home_a11y_all_recent">View all recent reads</string>
     <string name="home_a11y_all_favorites">View all favorite books</string>
     <string name="home_a11y_all_paths">View all favorite folders</string>

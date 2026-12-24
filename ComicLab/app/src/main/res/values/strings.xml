@@ -663,6 +663,8 @@
     <string name="home_menu_remove_favorite">取消收藏</string>
     <string name="home_remove_failed">操作失败，已保留原数据</string>
     <string name="home_item_removed_retry">内容已变化，请重新选择</string>
+    <string name="ordinary_clear_partial">已清除 %1$d 条记录，另有 %2$d 条因内容变化未能清除</string>
+    <string name="ordinary_clear_unverified">操作结果无法确认，正在刷新列表</string>
     <string name="home_a11y_all_recent">查看全部最近阅读</string>
     <string name="home_a11y_all_favorites">查看全部收藏书籍</string>
     <string name="home_a11y_all_paths">查看全部收藏路径</string>

@@ -47,6 +47,14 @@ class NextMangaTest {
             assertEquals(ch2, findNextManga(ch10, DirectorySortOrder.NATURAL_DESC))
             assertEquals(ch1, findNextManga(ch2, DirectorySortOrder.NATURAL_DESC))
             assertNull(findNextManga(ch1, DirectorySortOrder.NATURAL_DESC))
+
+            val fullwidth2 = dir.resolve("第２话.cbz").apply { writeText("fw2") }
+            val fullwidth10 = dir.resolve("第10话.cbz").apply { writeText("hw10") }
+            val fullwidth100 = dir.resolve("第１００话.cbz").apply { writeText("fw100") }
+            assertEquals(fullwidth10, findNextManga(fullwidth2, DirectorySortOrder.NATURAL_ASC))
+            assertEquals(fullwidth100, findNextManga(fullwidth10, DirectorySortOrder.NATURAL_ASC))
+            assertEquals(fullwidth10, findNextManga(fullwidth100, DirectorySortOrder.NATURAL_DESC))
+            assertEquals(fullwidth2, findNextManga(fullwidth10, DirectorySortOrder.NATURAL_DESC))
         } finally { dir.deleteRecursively() }
     }
 }

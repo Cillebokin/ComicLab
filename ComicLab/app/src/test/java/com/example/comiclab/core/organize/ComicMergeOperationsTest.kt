@@ -293,6 +293,23 @@ class ComicMergeOperationsTest {
         assertEquals(0, completed.failedCount)
     }
 
+    @Test
+    fun mergePreservesMixedFullWidthAndHalfWidthNaturalOrder() {
+        val root = temporaryFolder.newFolder("fullwidth-merge-root")
+        createArchive(root, "A.cbz", "p1.png" to "archive-A")
+        createArchive(root, "10.cbz", "１０.png" to "archive-10-p10", "２.png" to "archive-10-p2")
+        createArchive(root, "９.cbz", "p1.png" to "archive-9")
+
+        val completed = ComicMergeOperations.merge(root, onProgress = {}).completed()
+        val outputDirectory = checkNotNull(completed.outputDirectory)
+
+        assertEquals(4, completed.copiedCount)
+        assertEquals("archive-9", File(outputDirectory, "0001.png").readText())
+        assertEquals("archive-10-p2", File(outputDirectory, "0002.png").readText())
+        assertEquals("archive-10-p10", File(outputDirectory, "0003.png").readText())
+        assertEquals("archive-A", File(outputDirectory, "0004.png").readText())
+    }
+
     private fun createArchive(root: File, name: String, vararg entries: Pair<String, String>): File {
         val archive = File(root, name)
         ZipOutputStream(archive.outputStream()).use { output ->

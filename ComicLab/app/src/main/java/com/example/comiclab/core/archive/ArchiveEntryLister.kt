@@ -96,8 +96,10 @@ internal object ArchiveEntryLister {
         while (leftIndex < left.length && rightIndex < right.length) {
             val leftChar = left[leftIndex]
             val rightChar = right[rightIndex]
+            val leftIsDigit = decimalDigitValue(leftChar) >= 0
+            val rightIsDigit = decimalDigitValue(rightChar) >= 0
 
-            if (leftChar.isDigit() && rightChar.isDigit()) {
+            if (leftIsDigit && rightIsDigit) {
                 val leftEnd = findNumberEnd(left, leftIndex)
                 val rightEnd = findNumberEnd(right, rightIndex)
                 val numberComparison = compareNumberRuns(left, leftIndex, leftEnd, right, rightIndex, rightEnd)
@@ -107,6 +109,16 @@ internal object ArchiveEntryLister {
                 leftIndex = leftEnd
                 rightIndex = rightEnd
                 continue
+            }
+
+            if (leftIsDigit != rightIsDigit) {
+                // 所有十进制数字段统一落在 ASCII '0'..'9' 所在排序桶，避免全角/Unicode 数字破坏传递性。
+                val nonDigitLower = (if (leftIsDigit) rightChar else leftChar).lowercaseChar()
+                return if (leftIsDigit) {
+                    if (nonDigitLower < '0') 1 else -1
+                } else {
+                    if (nonDigitLower < '0') -1 else 1
+                }
             }
 
             val charComparison = leftChar.lowercaseChar().compareTo(rightChar.lowercaseChar())
@@ -125,9 +137,11 @@ internal object ArchiveEntryLister {
         return left.compareTo(right)
     }
 
+    private fun decimalDigitValue(ch: Char): Int = Character.digit(ch, 10)
+
     private fun findNumberEnd(value: String, startIndex: Int): Int {
         var index = startIndex
-        while (index < value.length && value[index].isDigit()) {
+        while (index < value.length && decimalDigitValue(value[index]) >= 0) {
             index++
         }
         return index
@@ -151,7 +165,8 @@ internal object ArchiveEntryLister {
         }
 
         for (offset in 0 until leftSignificantLength) {
-            val digitComparison = left[leftSignificantStart + offset].compareTo(right[rightSignificantStart + offset])
+            val digitComparison = decimalDigitValue(left[leftSignificantStart + offset])
+                .compareTo(decimalDigitValue(right[rightSignificantStart + offset]))
             if (digitComparison != 0) {
                 return digitComparison
             }
@@ -162,7 +177,7 @@ internal object ArchiveEntryLister {
 
     private fun findSignificantNumberStart(value: String, startIndex: Int, endIndex: Int): Int {
         var index = startIndex
-        while (index < endIndex - 1 && value[index] == '0') {
+        while (index < endIndex - 1 && decimalDigitValue(value[index]) == 0) {
             index++
         }
         return index

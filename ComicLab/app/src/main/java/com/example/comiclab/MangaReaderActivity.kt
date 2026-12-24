@@ -52,6 +52,8 @@ import com.example.comiclab.core.reader.layout.ReaderPagePositionMapper
 import com.example.comiclab.core.reader.layout.doublePageModeUnavailableReason
 import com.example.comiclab.core.reader.decode.readerScrollDirectionFromDelta
 import com.example.comiclab.core.reader.progress.READER_PROGRESS_CHECKPOINT_DELAY_MS
+import com.example.comiclab.core.reader.progress.resolveSavedDoublePageAnchor
+import com.example.comiclab.core.reader.progress.resolveSavedReaderPosition
 import com.example.comiclab.core.store.ReaderProgressStore
 import com.example.comiclab.core.store.PrefsGateway
 import com.example.comiclab.core.store.ReadingHistoryStore
@@ -1730,6 +1732,7 @@ class MangaReaderActivity : AppCompatActivity() {
             forceCommit = forceCommit,
             coveredPosition = coveredPosition,
             totalCount = imageEntries.size,
+            entryName = imageEntries.getOrNull(positionToSave),
             failureLog = failureLog
         )
     }
@@ -1764,15 +1767,17 @@ class MangaReaderActivity : AppCompatActivity() {
 
     private fun restoreReaderPosition() {
         val file = archiveFile ?: return
-        val (savedPosition, savedOffset) = restoredReaderPosition
-            ?.also { restoredReaderPosition = null }
-            ?: readerProgressController.readPositionAndOffset(file)
-        val position = savedPosition.coerceIn(0, imageEntries.lastIndex.coerceAtLeast(0))
+        val restored = restoredReaderPosition?.also { restoredReaderPosition = null }
+        val (position, resolvedOffset) = if (restored != null) {
+            restored.first.coerceIn(0, imageEntries.lastIndex.coerceAtLeast(0)) to restored.second
+        } else {
+            resolveSavedReaderPosition(readerProgressController.readResumePosition(file), imageEntries)
+        }
         if (initialReaderSourcePosition == null) initialReaderSourcePosition = position
         val offset = if (isHorizontalReading() || restoreReaderPositionAfterOrientationChange) {
             0
         } else {
-            savedOffset
+            resolvedOffset
         }
 
         currentReaderPosition = readerSpreadStartSourcePosition(position)
@@ -2175,9 +2180,14 @@ class MangaReaderActivity : AppCompatActivity() {
             shouldStartFromBeginning || explicitStartPageIndex in 0 until sourceItemCount
         ) return
 
-        val position = restoredReaderPosition?.first ?: readerProgressController.readPositionAndOffset(file).first
+        val saved = readerProgressController.readResumePosition(file)
+        val position = resolveSavedDoublePageAnchor(
+            restoredPosition = restoredReaderPosition?.first,
+            saved = saved,
+            imageEntries = imageEntries,
+            hasCoveredAtRestoredPosition = { pos -> ReaderProgressStore.savedCoveredPosition(this, file, pos) != null }
+        ) ?: return
         if (position !in 0 until sourceItemCount) return
-        if (ReaderProgressStore.savedCoveredPosition(this, file, position) == null) return
         if (readerPagePositionMapper(sourceItemCount).spreadStartSourcePositionForSourcePosition(position) != position) {
             doublePageSpreadAnchorSourcePosition = position
         }

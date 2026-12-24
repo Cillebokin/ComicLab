@@ -83,6 +83,28 @@ class FileListAdapter(
             mainHandler.post(refreshProgress)
         }
     }
+    private val refreshFavorites = Runnable {
+        if (closed) return@Runnable
+        val latestComics = FavoriteComicStore.storedFilePaths(context)
+        val latestDirectories = FavoritePathStore.storedDirectoryPaths(context)
+        if (latestComics == favoriteComicPaths && latestDirectories == favoriteDirectoryPaths) {
+            return@Runnable
+        }
+        val listView = attachedListView
+        if (listView != null && listView.isAttachedToWindow) {
+            notifyDataSetChangedWhenIdle(listView)
+        } else {
+            favoriteComicPaths = latestComics
+            favoriteDirectoryPaths = latestDirectories
+            super.notifyDataSetChanged()
+        }
+    }
+    private val favoriteListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        if (!closed) {
+            mainHandler.removeCallbacks(refreshFavorites)
+            mainHandler.post(refreshFavorites)
+        }
+    }
     private val loadingArchiveCovers = Collections.synchronizedSet(mutableSetOf<String>())
     private val failedArchiveCovers = Collections.synchronizedSet(mutableSetOf<String>())
     private val collectionSourceRequestIds = ConcurrentHashMap<String, Long>()
@@ -104,6 +126,8 @@ class FileListAdapter(
         ReaderProgressStore.registerChangeListener(context, progressListener)
         EbookProgressStore.registerChangeListener(context, progressListener)
         AppSettingsStore.registerChangeListener(context, settingsListener)
+        FavoriteComicStore.registerChangeListener(context, favoriteListener)
+        FavoritePathStore.registerChangeListener(context, favoriteListener)
     }
 
     override fun getViewTypeCount(): Int = BookcaseRowViewTypes.COUNT
@@ -117,6 +141,17 @@ class FileListAdapter(
     override fun notifyDataSetChanged() {
         refreshFavoriteMarkerCache()
         super.notifyDataSetChanged()
+    }
+
+    internal fun syncFavoriteMarkersIfChanged() {
+        if (closed) return
+        val latestComics = FavoriteComicStore.storedFilePaths(context)
+        val latestDirectories = FavoritePathStore.storedDirectoryPaths(context)
+        if (latestComics != favoriteComicPaths || latestDirectories != favoriteDirectoryPaths) {
+            favoriteComicPaths = latestComics
+            favoriteDirectoryPaths = latestDirectories
+            super.notifyDataSetChanged()
+        }
     }
 
     internal fun invalidateCollectionVisibility() {
@@ -701,7 +736,10 @@ class FileListAdapter(
         ReaderProgressStore.unregisterChangeListener(context, progressListener)
         EbookProgressStore.unregisterChangeListener(context, progressListener)
         AppSettingsStore.unregisterChangeListener(context, settingsListener)
+        FavoriteComicStore.unregisterChangeListener(context, favoriteListener)
+        FavoritePathStore.unregisterChangeListener(context, favoriteListener)
         mainHandler.removeCallbacks(refreshProgress)
+        mainHandler.removeCallbacks(refreshFavorites)
         attachedListView = null
         archiveCoverTasks.close()
         loadingArchiveCovers.clear()

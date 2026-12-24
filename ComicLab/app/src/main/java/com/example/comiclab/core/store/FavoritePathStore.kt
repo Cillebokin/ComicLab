@@ -1,6 +1,7 @@
 package com.example.comiclab.core.store
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.example.comiclab.ui.privacy.PrivacyAccessGuard
 import org.json.JSONArray
 import org.json.JSONObject
@@ -21,6 +22,20 @@ object FavoritePathStore {
         LIMIT_REACHED,
         INVALID,
         STORAGE_ERROR
+    }
+
+    internal fun registerChangeListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    internal fun unregisterChangeListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
     }
 
     @Synchronized
@@ -118,10 +133,21 @@ object FavoritePathStore {
     internal fun removeOrdinaryItems(
         context: Context,
         requests: Collection<Pair<PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget, Long>>
-    ): Set<Pair<String, Long>> {
-        if (requests.isEmpty()) return emptySet()
-        val storedItems = readStoredItems(context) ?: return emptySet()
-        if (storedItems.size > MAX_FAVORITE_PATH_COUNT) return emptySet()
+    ): Set<Pair<String, Long>> =
+        (removeOrdinaryItemsDetailed(context, requests) as? OrdinaryBatchRemovalResult.Completed)
+            ?.removedKeys
+            .orEmpty()
+
+    @Synchronized
+    internal fun removeOrdinaryItemsDetailed(
+        context: Context,
+        requests: Collection<Pair<PrivacyAccessGuard.OrdinaryDirectoryRemovalTarget, Long>>
+    ): OrdinaryBatchRemovalResult {
+        val storedItems = readStoredItems(context) ?: return OrdinaryBatchRemovalResult.StorageReadFailed
+        if (storedItems.size > MAX_FAVORITE_PATH_COUNT) {
+            return OrdinaryBatchRemovalResult.StorageReadFailed
+        }
+        if (requests.isEmpty()) return OrdinaryBatchRemovalResult.Completed(emptySet())
         val storedKeys = storedItems.mapTo(HashSet()) { it.path to it.addedAt }
         val removableKeys = HashSet<Pair<String, Long>>()
         for ((target, expectedAddedAt) in requests) {
@@ -130,16 +156,20 @@ object FavoritePathStore {
                 removableKeys.add(key)
             }
         }
-        if (removableKeys.isEmpty()) return emptySet()
+        if (removableKeys.isEmpty()) return OrdinaryBatchRemovalResult.Completed(emptySet())
         val updatedItems = storedItems.filterNot { (it.path to it.addedAt) in removableKeys }
         if (updatedItems.isEmpty()) {
             clear(context)
         } else {
             saveStoredItems(context, updatedItems)
         }
-        val verified = readStoredItems(context) ?: return emptySet()
+        val verified = readStoredItems(context) ?: return OrdinaryBatchRemovalResult.VerificationFailed
         val remainingKeys = verified.mapTo(HashSet()) { it.path to it.addedAt }
-        return removableKeys.filterNotTo(HashSet()) { it in remainingKeys }
+        val removedKeys = removableKeys.filterNotTo(HashSet()) { it in remainingKeys }
+        if (removedKeys.size < removableKeys.size) {
+            return OrdinaryBatchRemovalResult.VerificationFailed
+        }
+        return OrdinaryBatchRemovalResult.Completed(removedKeys)
     }
 
     fun isFavorite(context: Context, directory: File): Boolean {

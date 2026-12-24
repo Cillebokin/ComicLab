@@ -444,11 +444,22 @@ class PanelComicProgressRobolectricTest {
             com.example.comiclab.ui.browser.bindReadingProgressBar(context, ebook, bar)
             assertEquals(accentColor, bar.progressTintList?.defaultColor)
 
+            // Near-end 3000-chapter ebook at start of last chapter (99.967%) stays blue in both file list and panel.
+            EbookProgressStore.save(context, ebook, EbookProgress(2_999, 0f), chapterCount = 3_000)
+            com.example.comiclab.ui.browser.bindReadingProgressBar(context, ebook, bar)
+            assertEquals(accentColor, bar.progressTintList?.defaultColor)
+            assertEquals(999, bar.progress)
+            bindOrdinaryPanelProgressBar(context, ebook, bar, fallbackMangaTotalCount = 0, progressAvailable = true)
+            assertEquals(android.view.View.VISIBLE, bar.visibility)
+            assertEquals(accentColor, bar.progressTintList?.defaultColor)
+            assertEquals(999, bar.progress)
+
             // Completed ebook (100%) via ordinary panel binder -> green.
             EbookProgressStore.save(context, ebook, EbookProgress(3, 1.0f), chapterCount = 4)
             bindOrdinaryPanelProgressBar(context, ebook, bar, fallbackMangaTotalCount = 0, progressAvailable = true)
             assertEquals(android.view.View.VISIBLE, bar.visibility)
             assertEquals(completeColor, bar.progressTintList?.defaultColor)
+            assertEquals(1_000, bar.progress)
 
             // Hidden bar resets tint to accent blue.
             com.example.comiclab.ui.browser.hideFileReadingProgressBar(bar)
