@@ -1,0 +1,34 @@
+name: Merge APK release parts
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Draft release ID
+        required: true
+        type: string
+      apk_sha256:
+        description: Full APK SHA-256
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: merge-apk-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify parts and attach APK to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          APK_SHA256: ${{ inputs.apk_sha256 }}
+        run: python3 scripts/release_parts.py merge --release-id "$RELEASE_ID" --sha256 "$APK_SHA256"
